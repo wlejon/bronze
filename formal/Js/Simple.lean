@@ -49,6 +49,8 @@ structure Cur where
   joins : List Nat                                -- how much is left to do where ways come together, the nearest first
   throws : Bool := false                          -- whether something in it may throw
   own : Bool := false                             -- whether it is at the beginning of a block for just this state
+  outward : Std.HashMap Nat Nat := {}             -- of a loop's record in a register, which is copied: the register of the record around it
+  held : Option (Option Nat) := none              -- while a class is made that extends another, which is one instruction: where a throw of it goes
 
 structure Work where
   blocks : Array Il.Block := #[]
@@ -61,7 +63,7 @@ structure Work where
 abbrev M := ExceptT String (StateM Work)
 
 section
-variable (s : Around) (needs : Nat → List String)
+variable (s : Around) (needs : Nat → List String) (generator : Nat → Bool)
 
 def fresh : M Nat := do
   let w ← get
@@ -154,8 +156,9 @@ structure Naming where
   records : List (Nat × Nat) := []       -- of the records, by what is known of them, the parameters
   scopes : List (Nat × List Scope) := []
   ids : List (Nat × Nat) := []
+  outward : List (Nat × Nat) := []
 
-def Cur.name (c : Cur) (e : Nat) : StateM Naming Nat := do
+partial def Cur.name (c : Cur) (e : Nat) : StateM Naming Nat := do
   if e < 2 then return e
   let w ← get
   let rs := c.around e
@@ -170,7 +173,10 @@ def Cur.name (c : Cur) (e : Nat) : StateM Naming Nat := do
     | none =>
       out := { r with id := ids.length + 1 } :: out
       ids := (r.id, ids.length + 1) :: ids
-  Search.keep ({ args := w.args.push (.reg e), records := (id, n) :: w.records, scopes := (n, out.reverse) :: w.scopes, ids } : Naming)
+  Search.keep { w with args := w.args.push (.reg e), records := (id, n) :: w.records, scopes := (n, out.reverse) :: w.scopes, ids }
+  if let some p := c.outward[e]? then
+    let p ← c.name p
+    modify fun w => { w with outward := (n, p) :: w.outward }
   return n
 
 def Cur.canonical (c : Cur) (st : J R) : J R × Naming :=
@@ -215,7 +221,7 @@ def jump (c : Cur) (st : J R) : M Unit := do
         | .while .. | .doWhile .. | .for .. => true
         | _ => false
       modify fun q => { q with table := q.table.insert key.hash ((key, b) :: old), records := max q.records (w.ids.length + 1) }
-      later { id := b, next := args.length + 2, scopes := .ofList w.scopes, joins := c.joins.filter fun j => if head then j ≤ n else j < n, own := true } state
+      later { id := b, next := args.length + 2, scopes := .ofList w.scopes, outward := .ofList w.outward, joins := c.joins.filter fun j => if head then j ≤ n else j < n, own := true } state
       pure b
   finish c (.jump ⟨b, args⟩)
   modify fun q => { q with blocks := q.blocks.modify b fun x => { x with params } }
@@ -242,16 +248,23 @@ partial def caughtAt (st : J R) : Option (J R) := match (J.machine strict).step 
     | _ => some st
   | _ => some st
 
-/-- One instruction that may throw, and where that goes: `raised` with what was thrown -/
-def Cur.may (c : Cur) (x : Il.Ins) (raised : R → J R) : M Cur := do
+/-- One instruction that may throw, and where that goes: `raised` with what was thrown. It is the first of its block if it is caught, so that no
+value of the block is of use where that goes. -/
+def Cur.throwing (c : Cur) (x : Il.Ins) (raised : R → J R) : M (Cur × Option Nat) := do
   match caughtAt strict (raised (.reg c.next)) with
-  | none => return { c.push x with throws := true }
+  | none => return ({ c.push x with throws := true }, none)
   | some _ =>
-    let c ← if c.throws then c.split else pure c
+    let c ← if c.body.isEmpty then pure c else c.split
     let h ← fresh
     if let some st := caughtAt strict (raised (.reg c.next)) then
       later { c with id := h, body := #[.take c.next], next := c.next + 1 } st
-    (c.push x).split (some h)
+    return (c.push x, some h)
+
+def Cur.may (c : Cur) (x : Il.Ins) (raised : R → J R) : M Cur := do
+  if c.held.isSome then return c.push x      -- the block stays whole, and has where its throws go
+  match ← c.throwing strict x raised with
+  | (c, none) => return c
+  | (c, some h) => c.split (some h)
 
 def canThrow : Op → Bool
   | .host (.plain _) | .host (.closure _) | .truthy | .nullish | .isUndef | .isObject | .step _ | .concat => false
@@ -293,18 +306,34 @@ def step (c : Cur) (st : J R) : M (Option (Cur × J R)) := do
     let d := c.next
     let c := { c with next := d + 1 }
     match o with
+    | .host (.other "what a class extends") => do
+      let (c, h) ← c.throwing strict (.op d o args) (m.raise on)
+      return some ({ c with held := some h }, deliver on d)
+    | .host (.plain "class extending") => do
+      let c := c.push (.op d o args)
+      let c ← match c.held with
+        | some (some h) => c.split (some h)
+        | _ => pure c
+      return some ({ c with held := none }, deliver on d)
     | .raise .. => do
       let c ← c.may strict (.op d o args) (m.raise on)
       finish c (.ret d)
       return none
     | .host (.closure g) => do
       let [e] := args | throw "a function made in no scope"
+      -- A generator function is in a slot of a record of its own, where bronze's runtime looks for its prototype.
+      let own := generator g
+      let (c, e, d) ← if !own then pure (c, e, d) else do
+        let id := (← get).records
+        modify fun w => { w with records := id + 1 }
+        pure ({ c.push (.envCreate d e 2) with next := d + 2, scopes := c.scopes.insert d (⟨id, [], false, []⟩ :: c.around e) }, d, d + 1)
       let around := c.aroundOf s e (needs g)
       let w ← get
       match w.made.lookup g with
       | some old => if old ≠ around then throw "a function that is made in two kinds of scopes"
       | none => Search.keep { w with made := (g, around) :: w.made }
-      return some (c.push (.op d o [e, 1]), deliver on d)
+      let c := c.push (.op d o [e, 1])
+      return some (if own then c.push (.envSet e 0 0 d) else c, deliver on d)
     | _ =>
       let c ← if canThrow o then c.may strict (.op d o args) (m.raise on) else pure (c.push (.op d o args))
       return some (c, deliver on d)
@@ -345,18 +374,19 @@ def step (c : Cur) (st : J R) : M (Option (Cur × J R)) := do
       | _ => false
     let id := (← get).records
     modify fun w => { w with records := id + 1 }
-    return some ({ c with scopes := c.scopes.insert d (⟨id, names.reverse, counts, sure⟩ :: c.around p) }, deliver s d)
+    return some ({ c with scopes := c.scopes.insert d (⟨id, names.reverse, counts, sure⟩ :: c.around p), outward := if counts then c.outward.insert d p else c.outward }, deliver s d)
   | .copy a s => do
     let .reg e := a | throw "a copy of no record"
     let some r := (c.around e)[0]? | throw "a copy of a record that is not known"
     if r.names.any fun (x, _) => !r.sure.contains x then throw "a loop's variable that may have no value"
-    let d := c.next + 1
-    let mut c := ({ c with next := c.next + 2 }.push (.envUp (d - 1) e 1)).push (.envCreate d (d - 1) r.names.length)
+    let some p := c.outward[e]? | throw "a copy of a record that is not a loop's"
+    let d := c.next
+    let mut c := { c with next := d + 1 }.push (.envCreate d p r.names.length)
     for i in List.range r.names.length do
       c := { (c.push (.envGet c.next e 0 i none)).push (.envSet d 0 i c.next) with next := c.next + 1 }
     let id := (← get).records
     modify fun w => { w with records := id + 1 }
-    return some ({ c with scopes := c.scopes.insert d ({ r with id } :: (c.around e).drop 1) }, deliver s d)
+    return some ({ c with scopes := c.scopes.insert d ({ r with id } :: (c.around e).drop 1), outward := c.outward.insert d p }, deliver s d)
   | .find a k on absent => do
     let .reg e := a | throw "a name looked for in no scope"
     match c.find s e (← nameOf k) with
@@ -400,8 +430,8 @@ def Cur.begins (c : Cur) (st : J R) : Bool := match st.ctl with
   | _ => false
 
 partial def block (c : Cur) (st : J R) : M Unit := do
-  if !c.own && c.begins st then jump c st
-  else if let some (c, st) ← step s needs strict { c with own := false } st then block c st
+  if !c.own && c.held.isNone && c.begins st then jump c st
+  else if let some (c, st) ← step s needs generator strict { c with own := false } st then block c st
 
 partial def blocks : Nat → M Unit
   | 0 => throw "too much of it"
@@ -411,7 +441,7 @@ partial def blocks : Nat → M Unit
     | [] => return
     | (c, st) :: rest =>
       Search.keep { w with todo := rest }
-      block s needs strict c st
+      block s needs generator strict c st
       blocks n
 end
 
@@ -421,13 +451,25 @@ structure Lowered where
   made : List (Nat × Around)              -- what is said of the scopes around those it makes
   stops : Std.HashMap Nat (J Unit)        -- where the source is at each block that is entered from more than one place
 
-/-- The function lowered. `needs` are the names a function has from around it, those of the functions in it too. -/
-def lower (s : Around) (needs : Nat → List String) (f : Fn) : Except String Lowered :=
+/-- A function whose call starts another, its body, with what it is given: that is made in the scope this one was made in. -/
+def starting (s : Around) (f : Fn) : Option Lowered := match f.body with
+  | [.ret (some (.opr (.host (.other how)) (.func body :: args)))] =>
+    if !how.startsWith "start " then none else
+    let n := f.params.length
+    let given := (if args.length > n then [2] else []) ++ (List.range n).map (· + 3)
+    let code : Array Il.Ins := #[.op (n + 3) (.host (.closure body)) [0, 1], .op (n + 4) (.host (.other how)) ((n + 3) :: given)]
+    some ⟨f, ⟨true, List.range (n + 3), n + 5, #[⟨[], code, .ret (n + 4), none⟩]⟩, [(body, s)], {}⟩
+  | _ => none
+
+/-- The function lowered. `needs` are the names a function has from around it, those of the functions in it too, and `generator` says which
+functions start a generator. -/
+def lower (s : Around) (needs : Nat → List String) (generator : Nat → Bool) (f : Fn) : Except String Lowered :=
+  if let some l := starting s f then .ok l else
   let n := f.params.length
   -- The top level is made in no scope.
   let st : J R := J.start f (.reg (if s.inside then 0 else n + 3)) (entryOf f (.reg 2) ((List.range n).map fun i => .reg (i + 3)))
   let first : Cur := { id := 0, body := if s.inside then #[] else #[.const (n + 3) .undef], next := n + 4, scopes := {}, joins := [] }
-  match (blocks s needs f.strict 100000).run { blocks := #[default], todo := [(first, st)] } with
+  match (blocks s needs generator f.strict 100000).run { blocks := #[default], todo := [(first, st)] } with
   | (.ok (), w) =>
     let stops := w.table.fold (init := {}) fun m _ ks => ks.foldl (init := m) fun m (k, b) => m.insert b (k.state.map fun _ => ())
     .ok ⟨f, ⟨true, List.range (n + 3), w.values, w.blocks⟩, w.made, stops⟩
@@ -449,6 +491,13 @@ partial def needsOf (p : Read.Program) : Std.HashMap Nat (List String) :=
     out.insert i (children.foldl (fun all k => all ++ out.getD k []) own).eraseDups
   p.ones.fold (init := {}) fun out i o => if o.maker.isNone then go i out else out
 
+/-- Whether a call of the function starts a generator, which gets the function's prototype -/
+def _root_.Js.Read.Program.generator (p : Read.Program) (g : Nat) : Bool := match p.ones[g]? with
+  | none => false
+  | some o => match o.code with
+    | .ok c => c.all.any (·.adopts)
+    | .error _ => false
+
 /-- The function and all in it, lowered, and why those are not that could not be -/
 partial def tree (p : Read.Program) (needs : Std.HashMap Nat (List String)) (i : Nat) (s : Around) :
     Std.HashMap Nat (Around × Except String Lowered) :=
@@ -460,7 +509,7 @@ where
       if out.contains i then go rest out else
       match ((p.ones[i]?).map (·.fn)).getD (.error "no function") with
       | .error why => go rest (out.insert i (s, .error why))
-      | .ok f => match lower s (needs.getD · []) f with
+      | .ok f => match lower s (needs.getD · []) p.generator f with
         | .error why => go rest (out.insert i (s, .error s!"not lowered: {why}"))
         | .ok l => go (l.made ++ rest) (out.insert i (s, .ok l))
 

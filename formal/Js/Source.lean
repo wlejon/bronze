@@ -267,6 +267,11 @@ partial def expr (strict : Bool) : Sx → R Expr
         let _ ← writeAt strict now p
         return if isPrefix then now else old
     | _, _ => .error s!"`{op}`"
+  -- `=` to a name that nothing binds, in a class: that is strict code (11.2.2) where the function around it is not.
+  | .list [.word "strict-global", .text x, e] => steps do
+    let v ← eval (← expr strict e)
+    let _ ← step (.op (.host (.setGlobal (← named x) true)) [v])
+    return v
   | .list [.word "binary", .word op, a, b] => do
     if op = "," then return .seq (← expr strict a) (← expr strict b)
     if let some op := binary? op then return .opr (.bin op) [← expr strict a, ← expr strict b]

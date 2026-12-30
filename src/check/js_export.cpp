@@ -1,5 +1,6 @@
 #include "check/js_export.h"
 
+#include "ast/queries.h"
 #include "check/js_comparison.h"
 #include "check/js_later.h"
 #include "check/js_loops_back.h"
@@ -88,6 +89,8 @@ public:
         inAsync_ = js.isAsync;
         return functionWith(*js.params, *js.body, strict, "(");
     }
+    // The function is given its `arguments`, which may be used by an arrow in it alone.
+    void takesArguments() { usesArguments_ = true; }
     // Of the function that was written last: whether it is given a `this`.
     bool givenThis() const { return usesThis_ && !isArrow_; }
     bool givenArguments() const { return usesArguments_ && !isArrow_; }
@@ -116,11 +119,12 @@ public:
 
 private:
     std::string functionWith(const std::vector<ast::Param>& params, const std::vector<ast::StmtPtr>& body, bool strict, const std::string& first) {
-        strict_ = strict;
+        strict_ = functionStrict_ = strict;
         rebound_ = ast::getDeeplyReboundNames(body);
         const std::string in = parameters(params);
         const std::string its = list(body, true);
-        const std::string out = std::string(strict ? "(strict " : "(sloppy ") + (constructs_ ? "derived " : usesThis_ && !isArrow_ ? "this " : "none ") + in + " " + its + " " + first + "))";
+        const std::string out = std::string(strict ? "(strict " : "(sloppy ") + (constructs_ ? "derived " : usesThis_ && !isArrow_ ? "this " : "none ") + in + " " + its + " " + first +
+                                (givesNewTarget_ && !isArrow_ ? "(bind-new-target) " : "") + "))";
         if (!usesArguments_ || isArrow_) return out;
         // (with-arguments <how many of them it is given in parameters, if it may be given how many there are instead of them, else `list`> <function>)
         return "(with-arguments " + (givenCount_ ? std::to_string(*givenCount_) : "list") + " " + out + ")";
@@ -192,6 +196,8 @@ private:
             }
             const auto key = [&] { return e.keyExpr ? "(computed " + value(*e.keyExpr) + ") " : "(string " + text(e.key) + ") "; };
             const std::string its = e.isRest ? "(rest " : p.isObject ? "(element " + key() : "(element ";
+            const auto* into = dynamic_cast<const ast::Ident*>(e.target.get());
+            if (assigned && !e.pattern) assignsAsItsFunction(into ? into->name : e.name);
             const std::string to = e.pattern ? pattern(*e.pattern, assigned) : e.target ? value(*e.target) : "(name " + name(e.name) + ")";
             out += " " + its + to + (e.isRest ? "" : " " + defaultOf(e.defaultValue, e.pattern || e.target ? "" : e.name)) + ")";
         }
@@ -358,6 +364,8 @@ private:
     std::string madeHere(const ast::Node* f, const std::string& own) {
         const Made m = which_(f, own);
         usesThis_ = usesThis_ || m.usesThis;
+        const auto* arrow = dynamic_cast<const ast::FunctionExpr*>(f);
+        givesNewTarget_ = givesNewTarget_ || (arrow && arrow->isArrow && ast::usesNewTarget(arrow->params, arrow->body));
         return "(function " + std::to_string(m.function) + ")";
     }
     // A value something is named by, which gives a function without a name that (8.4.5).
@@ -369,10 +377,10 @@ private:
     }
 
     // `isBody`: of a function or a script. There a function declared is a `var`,
-    // made before anything else; in a block it is a `let` that is, which only
-    // strict code has so (B.3.2).
+    // made before anything else; in a block it is a `let` that is.
     std::string list(const std::vector<ast::StmtPtr>& body, bool isBody = false) {
         std::string first, out;
+        std::set<std::string> declared;
         const std::set<std::string> around = classes_;
         for (const ast::StmtPtr& s : body) {
             const auto* c = dynamic_cast<const ast::ClassDecl*>(s.get());
@@ -399,7 +407,8 @@ private:
                 }
                 continue;
             }
-            if (!isBody && !strict_) throw NotWritten{"a function in a block of code that is not strict"};
+            // The `var` that code which is not strict has too is in the source here (parse/block_functions.h).
+            if (!isBody && !declared.insert(f->name).second) throw NotWritten{"two functions of one name in a block"};
             const std::string fn = functions_ ? made(f->params, f->body, f->strict, "normal", f->name, false, f->isAsync, f->isGenerator)
                                               : madeHere(f, {});
             if (isBody) first += "(var " + name(f->name) + " none) ";
@@ -477,6 +486,12 @@ private:
         return keys ? "(own-keys " + value(*of) + " " + value(*call->args[0]) + ")" : value(e);
     }
 
+    // Whether an assignment to a name is strict where its function is not: in a class (11.2.2), of a name that nothing binds.
+    bool assignsStrictly(const std::string& n) const { return !functions_ && strict_ && !functionStrict_ && !n.empty() && !bound_.contains(n); }
+    // formal/ takes it for as strict as the function.
+    void assignsAsItsFunction(const std::string& n) const {
+        if (assignsStrictly(n)) throw NotWritten{"a name that nothing binds, in a class of a function that is not strict"};
+    }
     std::string name(const std::string& n) {
         if (n.starts_with('#')) throw NotWritten{"a private name"};
         if (n == "__bronze_direct_eval") throw NotWritten{"a direct `eval`"};
@@ -590,6 +605,9 @@ private:
         if (const auto* u = dynamic_cast<const ast::Unary*>(&e)) {
             const auto* of = dynamic_cast<const ast::Ident*>(u->operand.get());
             if (of && u->op == ast::UnaryOp::TypeOf && around_.contains(of->name)) return "(typeof-bound " + name(of->name) + ")";
+            if (of && (u->op == ast::UnaryOp::PreInc || u->op == ast::UnaryOp::PreDec || u->op == ast::UnaryOp::PostInc || u->op == ast::UnaryOp::PostDec)) {
+                assignsAsItsFunction(of->name);
+            }
             return "(unary " + std::string(ast::unaryOpName(u->op)) + " " + value(*u->operand) + ")";
         }
         if (const auto* b = dynamic_cast<const ast::Binary*>(&e)) {
@@ -597,6 +615,8 @@ private:
             if (to && to->name.starts_with('#')) return "(private-in " + text(to->name) + " " + value(*b->rhs) + ")";
             const bool names = to && !to->parenthesized && (b->op == ast::BinaryOp::Assign || b->op == ast::BinaryOp::LogicalAndAssign ||
                                                              b->op == ast::BinaryOp::LogicalOrAssign || b->op == ast::BinaryOp::NullishAssign);
+            if (to && b->op == ast::BinaryOp::Assign && assignsStrictly(to->name)) return "(strict-global " + name(to->name) + " " + (names ? named(*b->rhs, to->name) : value(*b->rhs)) + ")";
+            if (names || (to && ast::isAssignOp(b->op))) assignsAsItsFunction(to->name);
             const std::string left = value(*b->lhs);
             return "(binary " + std::string(ast::binaryOpName(b->op)) + " " + left + " " + (names ? named(*b->rhs, to->name) : value(*b->rhs)) + ")";
         }
@@ -655,8 +675,7 @@ private:
                 return how + value(*y->argument) + ")";
             }
             if (dynamic_cast<const ast::NewTargetExpr*>(&e)) {
-                if (isArrow_) throw NotWritten{"the `new.target` around an arrow"};
-                return "(new-target)";
+                return isArrow_ ? "(name " + text("new.target") + ")" : "(new-target)";
             }
             // (super-made <home> (<argument> ...) (<what the object gets of the class> ...)) and (super-of <this> <home> <key>)
             if (const auto* s = dynamic_cast<const ast::SuperCall*>(&e)) {
@@ -694,8 +713,10 @@ private:
     Which which_;                                    // of one that is compiled
     bool isArrow_ = false;
     const std::vector<ast::ClassMethod>* constructs_ = nullptr;  // the class it is the constructor of, if that extends another
-    bool strict_ = false;
+    bool strict_ = false;                            // what is written now
+    bool functionStrict_ = false;                    // and the function that it is in, if that is compiled
     bool usesArguments_ = false;
+    bool givesNewTarget_ = false;                    // to an arrow in it, by a binding made before anything of the source is done
     std::unordered_set<std::string> rebound_;        // of one that is compiled: every name that is bound to more than one value in it, or twice
     std::set<std::string> classes_;                  // the classes declared around what is written, in the same function, that are not
     // It is compiled to one that may be given how many `arguments` there are instead of them, and has this many parameters for them.
@@ -904,12 +925,13 @@ std::string exportFunctions(const ast::Module& source, const il::Module& compile
             const il::Function& its_ = body ? lowered.functions.at(*body) : fn;
             const std::optional<size_t> counted = its_.argumentsIsCount ? std::optional(its_.params.size() - its_.firstSourceParam()) : std::nullopt;
             Source writes(facts.consoleKept && !facts.bound.contains("console"), facts.bound, {}, counted);
+            if (fn.needsArguments || its_.needsArguments) writes.takesArguments();
             std::string its;
             js_il_detail::JsFunction js;
             const std::vector<ast::Param> none;
             if (fn.isEntryPoint) {
                 if (!source.scriptStrictness.empty()) throw NotWritten{"scripts of more than one kind"};
-                if (fn.coroKind != il::Function::kNotCoroutine) throw NotWritten{"a top level that awaits"};
+                if (startedBy(fn)) throw NotWritten{"a top level that awaits"};
                 js.params = &none;
                 js.body = &source.body;
                 its = writes.function(js, source.strict, false, which);

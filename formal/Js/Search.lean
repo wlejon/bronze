@@ -469,9 +469,9 @@ partial def placesOf (f : Il.Func) : Places :=
 /-- The pair with nothing said of the values that are of no use any more. A record one of them still has would else be two that may be one. -/
 def loosened (at_ : Places) (c : Conf) : Conf :=
   let live := at_.live.getD c.b.state.block {}
-  let (vals, K) := (c.b.state.vals.zipIdx.foldl (init := (([] : List T), c.K)) fun (out, K) (t, i) =>
-    if live.contains i then (t :: out, K) else (.sym K.size :: out, K.push anyTag))
-  { c with K, b := { c.b with state := { c.b.state with vals := vals.reverse } } }
+  let (vals, K) := (c.b.state.vals.zipIdx.foldl (init := ((#[] : Array T), c.K)) fun (out, K) (t, i) =>
+    if live.contains i then (out.push t, K) else (out.push (.sym K.size), K.push anyTag))
+  { c with K, b := { c.b with state := { c.b.state with vals } } }
 
 inductive Stand where
   | goes | asks | makes | does | stops

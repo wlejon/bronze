@@ -16,6 +16,7 @@
 #include "ast/dump.h"
 #include "check/check_fix.h"
 #include "check/deterministic_check.h"
+#include "check/js_import.h"
 #include "check/js_source_rewriter.h"
 #include "check/package_audit.h"
 #include "check/prove_equiv.h"
@@ -25,6 +26,8 @@
 #include "cli/driver_helpers.h"
 #include "cli/inspect_cmd.h"
 #include "cli/link.h"
+#include "cli/lower_checked.h"
+#include "cli/lower_proved.h"
 #include "cli/run.h"
 #include "cli/tfb_inspect.h"
 #include "cli/usage.h"
@@ -397,8 +400,28 @@ int runBuild(const std::string& sourcePath, const std::string& outputPath, std::
     }
 
     const AotIlCacheInputs cacheInputs{sourcePath, moduleOptions, hostGlobals, nativeManifestPath, nativeLibPath};
-    std::optional<il::Module> ilModule =
-        loadOrLowerAotIl(cacheInputs, nativeManifest ? &*nativeManifest : nullptr, sources, diags, timer);
+    std::optional<il::Module> ilModule;
+    if (extra.loweredPath.empty() && extra.checkerPath.empty()) {
+        ilModule = loadOrLowerAotIl(cacheInputs, nativeManifest ? &*nativeManifest : nullptr, sources, diags, timer);
+    } else {
+        const std::optional<std::string> given = contentsOf(extra.loweredPath);
+        const auto programs = given ? check::importedPrograms(*given) : std::vector<std::string_view>{};
+        const bool proved = !extra.checkerPath.empty();
+        if (!hostGlobalsPath.empty() || nativeManifest || (!proved && programs.size() != 1)) {
+            const std::string msg = !proved && programs.size() != 1 ? "error: '" + extra.loweredPath + "' does not hold one lowered program\n"
+                                                                    : "error: --lowered and --proved take a program with no host's globals\n";
+            if (errOut) *errOut = msg;
+            else std::fputs(msg.c_str(), stderr);
+            return 1;
+        }
+        if (proved) {
+            bool simple = false;
+            ilModule = lowerProved(extra.checkerPath, sourcePath, moduleOptions, sources, diags, simple).il;
+            if (ilModule) std::fprintf(stderr, "proved the same as the source, as %s lowered it\n", simple ? "formal/" : "bronze");
+        } else {
+            ilModule = lowerChecked(sourcePath, moduleOptions, sources, diags, std::string(programs[0])).il;
+        }
+    }
     if (!ilModule) {
         std::string msg = diags.render(sources);
         if (errOut) *errOut = msg;
@@ -911,6 +934,8 @@ int runDriver(int argc, char** argv) {
             } else if (arg == "--profile-runtime") {
                 buildExtra.profileRuntime = true;
             } else if (takeFlagValue(arg, "--fn", i, argc, argv, buildExtra.fnFilter, flagErr) ||
+                       takeFlagValue(arg, "--lowered", i, argc, argv, buildExtra.loweredPath, flagErr) ||
+                       takeFlagValue(arg, "--proved", i, argc, argv, buildExtra.checkerPath, flagErr) ||
                        takeFlagValue(arg, "--extract-mir", i, argc, argv, buildExtra.extractMirPattern, flagErr) ||
                        takeFlagValue(arg, "--extract-mir-out", i, argc, argv, buildExtra.extractMirOutPath, flagErr)) {
                 if (!flagErr.empty()) return fail(flagErr);

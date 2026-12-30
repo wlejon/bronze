@@ -1007,6 +1007,12 @@ uint64_t bronze_derived_return_error() {
     return rtThrowTypeError("Derived constructors may only return object or undefined").rawBits();
 }
 
+uint64_t bronze_raise(int32_t kind, uint64_t messageBits) {
+    recordHelperCall("bronze_raise");
+    static constexpr ErrorKind kKinds[] = {ErrorKind::TypeError, ErrorKind::ReferenceError, ErrorKind::RangeError, ErrorKind::SyntaxError};
+    return rtThrowError(kKinds[kind & 3], rtUtf8Chars(Value(messageBits).asString<StringHeader>())).rawBits();
+}
+
 // Derived constructor validation returns above. `bronze_template_object` lives in
 // `rt_concat.cpp` to keep both files well under 1,000 lines.
 

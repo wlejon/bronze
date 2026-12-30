@@ -24,6 +24,11 @@ struct BuildExtraOptions {
     bool codegenStats = false;
     bool reportUnprovenGuards = false;
     bool profileRuntime = false;
+    // A file with what formal/ lowered the program's functions to, which is
+    // compiled in place of bronze's own lowering (lower_checked.h).
+    std::string loweredPath;
+    // formal/'s checker, which is to accept every function (lower_proved.h).
+    std::string checkerPath;
     modules::CompileSettings settings;
 };
 

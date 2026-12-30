@@ -837,6 +837,15 @@ bool verifyFunction(const Function& fn, DiagnosticSink& diags) {
                 }
             }
 
+            // `num.truthy` asks a number: the bits of any other box, taken for
+            // a double, are a NaN, and `true` would be false.
+            if (inst.op == Op::NumTruthy &&
+                (inst.operands.size() != 1 || inst.type != Type::Bool ||
+                 (definedTypes[inst.operands[0]] != Type::F64 && definedTypes[inst.operands[0]] != Type::I32))) {
+                diags.error(Span{}, "Function " + fn.name + ": num.truthy takes one number, unboxed, and is a bool");
+                return false;
+            }
+
             // `is.number`: both halves of its shape are load-bearing: the operand must be BOXED, because
             // the test is a compare against the NaN-box's number range and an
             // f64 operand would be comparing a double's bits to a tag bound,

@@ -289,20 +289,20 @@ theorem I.map_map (g : V → V') (g' : V' → V'') (s : I V) : (s.map g).map g' 
   obtain ⟨c, b, vs, e⟩ := s
   cases c <;> simp [I.map, Ctl.map, Use.map_map]
 
-theorem setAll_map {g : V → V'} (ps : List Nat) : ∀ (vals vs : List V), setAll (vals.map g) ps (vs.map g) = (setAll vals ps vs).map g := by
+theorem setAll_map {g : V → V'} (ps : List Nat) : ∀ (vals : Array V) (vs : List V), setAll (vals.map g) ps (vs.map g) = (setAll vals ps vs).map g := by
   induction ps with
   | nil => intro vals vs; simp only [setAll]
   | cons p ps ih =>
     intro vals vs
     cases vs with
     | nil => rfl
-    | cons v vs => simp only [List.map_cons, setAll, ← ih, List.map_set]
+    | cons v vs => simp only [List.map_cons, setAll, ← ih, Array.map_setIfInBounds]
 
 variable [Lit V] [Lit V'] {g : V → V'} (hg : ∀ v, g (lit v) = lit v)
 include hg
 
-theorem val_map (vals : List V) (a : Nat) : val (vals.map g) a = g (val vals a) := by
-  simp only [val, List.getD_eq_getElem?_getD, List.getElem?_map, ← hg]
+theorem val_map (vals : Array V) (a : Nat) : val (vals.map g) a = g (val vals a) := by
+  simp only [val, Array.getElem?_map, ← hg]
   cases vals[a]? <;> rfl
 
 theorem enter_map (f : Func) (s : I V) (t : Target) : enter f (s.map g) t = (enter f s t).map g := by
@@ -332,7 +332,7 @@ theorem step_map (f : Func) (s : I V) : step f (s.map g) = (step f s).map g (I.m
         | br c yes no => cases c <;> simp only [last, Req.map, Cond.map] <;> rw [← enters, ← enters] <;> simp [I.map, Ctl.map, val_map hg]
         | jump t => simp only [last, Req.map]; rw [← enters]; rfl
         | _ => simp [last, Req.map, I.map, Ctl.map, val_map hg]
-  | value v d i => simp [step, I.map, Ctl.map, Req.map, List.map_set]
+  | value v d i => simp [step, I.map, Ctl.map, Req.map, Array.map_setIfInBounds]
   | walk env k slot u i =>
     cases k with
     | succ k => simp [step, I.map, Ctl.map, Req.map, hg]

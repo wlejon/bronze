@@ -122,6 +122,10 @@
     X(bronze_super_rebind,        BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     X(bronze_super_call_lexical,  BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_U64)) \
     X(bronze_derived_return_error, BRONZE_ABI_U64, (BRONZE_ABI_NOARGS)) \
+    /* An error the language raises where the source asks for nothing that does\
+     * (formal/Js/Write.lean): which (0 a TypeError, 1 a ReferenceError, 2 a\
+     * RangeError, 3 a SyntaxError), and its message. */ \
+    X(bronze_raise,               BRONZE_ABI_U64,  (BRONZE_ABI_I32, BRONZE_ABI_U64)) \
     X(bronze_template_object,     BRONZE_ABI_U64,  (BRONZE_ABI_U64, BRONZE_ABI_U64, BRONZE_ABI_MU64)) \
     X(bronze_array_append_hole,   BRONZE_ABI_VOID, (BRONZE_ABI_U64)) \
     X(bronze_prop_delete,         BRONZE_ABI_BOOL, (BRONZE_ABI_U64, BRONZE_ABI_U32, BRONZE_ABI_BOOL)) \

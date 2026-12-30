@@ -27,6 +27,7 @@ cd formal && lake build        # checks every proof; needs elan (https://github.
 | `Js/Uniform.lean`, `Js/Alike.lean` | a small platform that has all that is asked; two programs whose functions do alike are alike in all the platform does. `check` does not use these four |
 | `Js/Search.lean`, `Js/Scopes.lean` | find the table the checker is given, and what is said of the scopes around each function; nothing in them needs to be right |
 | `Js/Simple.lean` | a lowering of the source that does nothing clever, for the checker to accept; nothing in it needs to be right |
+| `Js/Write.lean` | writes what that lowered as bronze's IL, for bronze to compile; nothing in it needs to be right |
 | `Js/Source.lean`, `Js/Forms.lean`, `Js/Functions.lean` | read source that bronze wrote out, and write patterns, spread, `for`-`of` and `for`-`in`, default parameters, `super`, classes and `yield*` as the steps the standard has them do |
 | `Js/Text.lean`, `Js/Read.lean` | reads the compiled functions bronze writes out, and says what each instruction of its IL is |
 | `Js/Rearranged.lean` | which functions `Js/Read.lean` reads otherwise than one instruction after the other, and by which rules |
@@ -39,22 +40,42 @@ cd formal && lake build        # checks every proof; needs elan (https://github.
 
 ```bash
 bronze check-source <file.js or folder> --export functions.txt
-formal/.lake/build/bin/check functions.txt [--all] [--fn <name>] [--at-least <n>] [--spoil <n>] [--simple]
+formal/.lake/build/bin/check functions.txt [--all] [--fn <name>] [--at-least <n>] [--spoil <n>] [--simple] [--write <to>] [--compiled] [--whole]
 ```
 
-`check` runs the proved checker on every function that was written out. It says of each that it is the same as its source, that something in it is not covered, or that it could not be shown to be the same, and how many programs have every function the same, their top level among them. `--spoil <n>` changes the compiled code of every n-th function in one place at a time, and shows which changes are accepted: those that make no difference to any call.
+`check` runs the proved checker on every function that was written out. It says of each that it is the same as its source, that something in it is not covered, or that it could not be shown to be the same, and how many programs have every function the same, their top level among them. `--spoil <n>` changes the compiled code of every n-th function in one place at a time, and shows which changes are accepted: those that make no difference to any call. `--whole` fails unless every function is the same.
 
-Covered: literals, those of objects and arrays too, names, `this`, all operators, assignments, calls and property accesses, optional chains, `delete` of properties, `let`, `const`, `var`, blocks, `if`, the `while`, `do` and `for` loops, `break`, `continue`, labels, `switch`, `return`, `throw`, `try`. Functions may make functions, which use names of the scopes around them, and arrows the `this` around them. Patterns, defaults, rest parameters and spread, `for`-`of` and `for`-`in`, and classes, with fields, private names, accessors and `super`. A function's `arguments`. Generators, async functions and async generators, with `yield*` and `for await`: each is two functions, one that a call runs, which starts the other, its body. Not covered: `eval`, `with`, `using`, tagged templates, private accessors, `super()` and `new.target` in arrows, and calls of the parts of the library that bronze has written in JavaScript.
+Covered: literals, those of objects and arrays too, names, `this`, all operators, assignments, calls and property accesses, optional chains, `delete` of properties, `let`, `const`, `var`, blocks, `if`, the `while`, `do` and `for` loops, `break`, `continue`, labels, `switch`, `return`, `throw`, `try`. Functions may make functions, which use names of the scopes around them, and arrows the `this` around them. Patterns, defaults, rest parameters and spread, `for`-`of` and `for`-`in`, and classes, with fields, private names, accessors and `super`. A function's `arguments`. Generators, async functions and async generators, with `yield*` and `for await`: each is two functions, one that a call runs, which starts the other, its body. Not covered: `eval`, `with`, `using`, tagged templates, private accessors, `super()` in arrows, and calls of the parts of the library that bronze has written in JavaScript.
 
-Of the 17,677 functions of `tests/oracle/cases`, 16,836 are proved the same as their source, 433 have something in them that is not covered, and 408 are not shown to be the same, for many small reasons. Of 1,367 programs 1,019 are the same as a whole.
+Of the 17,677 functions of `tests/oracle/cases`, 16,899 are proved the same as their source, 366 have something in them that is not covered, and 412 are not shown to be the same, for many small reasons. Of 1,367 programs 1,027 are the same as a whole.
 
-Of the 16,836, 13,204 are read one instruction after the other, each for what it does itself. The other 3,632 are read by a rule that says more than that, and which is trusted: `check` prints how many are read by each rule, and how many by that one alone. The most used are that a function called by its name is one that was made (2,009), that a method of a built-in object is looked up when the object is (1,301), and that something new is made after the method it is for is looked up (977). Of the 1,019 whole programs, 83 have no function that is read by such a rule.
+Of the 16,899, 13,243 are read one instruction after the other, each for what it does itself. The other 3,656 are read by a rule that says more than that, and which is trusted: `check` prints how many are read by each rule, and how many by that one alone. The most used are that a function called by its name is one that was made (2,029), that a method of a built-in object is looked up when the object is (1,304), and that something new is made after the method it is for is looked up (980). Of the 1,027 whole programs, 83 have no function that is read by such a rule.
 
 ## A lowering that does nothing clever
 
 `check --simple functions.txt` leaves out what bronze compiled, and lowers each function from its source by `Js/Simple.lean`. That runs the source's machine ahead of time, with registers for its values, and writes down what the machine asks for: so it has no rule for any one form of the language. Each binding has a slot in a record that is made where the source makes its own, and each call looks its function up. The checker is then given what was lowered as it is given bronze's, and `accepted` is what is proved of it: the lowering itself is neither proved nor trusted, and a function it lowers wrongly is not accepted.
 
-Of the 17,677 functions, 16,369 are lowered and proved the same, 16 are lowered and not shown to be the same, and 1,292 are not lowered: they have something in them that is not covered, or are in a function that has. Of the 1,367 programs 1,279 are the same as a whole. The lowering also says where the source is when each block begins, which only helps to find the table. What is lowered is not written out, and bronze does not compile from it.
+Of the 17,677 functions, 16,910 are lowered and proved the same, 4 are lowered and not shown to be the same, and 763 are not lowered: they have something in them that is not covered, or are in a function that has. Of the 1,367 programs 1,297 are the same as a whole. The lowering also says where the source is when each block begins, which only helps to find the table.
+
+bronze can compile a program so that the checker has accepted every function of it:
+
+```bash
+bronze build app.js --proved formal/.lake/build/bin/check -o app
+```
+
+This gives `check` what bronze lowered. If a function of it is not accepted, or a minute was not enough, the whole program is compiled from what `Js/Simple.lean` lowers, once `check` has accepted that as bronze then has it: the two have a scope's names in different places, so one program is of one of them. If that is not accepted either there is no program, and the build says why. It leaves out the parts of the library that bronze has written in JavaScript, whose calls are not of the source's, and takes no program with a host's globals. Step by step it is:
+
+```bash
+bronze check-source app.js --export app.txt
+formal/.lake/build/bin/check app.txt --write app.low                       # each function, lowered from its source
+bronze check-source app.js --lowered app.low --export app.again.txt        # read into bronze, and written out from there
+formal/.lake/build/bin/check app.again.txt --compiled                      # the proved checker, on what bronze then has
+bronze build app.js --lowered app.low -o app
+```
+
+`Js/Write.lean` writes the lowered functions in the form that bronze writes its own in, and `src/check/js_import.cpp` puts each in the place of the one that bronze compiled, for bronze's IL verifier to pass. Neither is trusted: the last check is of the IL that bronze has after that, and `bronze build --lowered` compiles the same. It says that a program is not lowered if one of its functions is not. What is trusted is what is trusted of bronze's own code: how `Js/Read.lean` reads IL, and what bronze and brass make of IL after it was checked.
+
+To run the programs compiled so is a test of that trust, as they use IL in ways that bronze's own lowering never does. Of the 1,367 programs, 1,283 are accepted as bronze has them after it read the simple lowering, with 40 seconds for each, and 1,230 of those have an output they should give: 1,211 give it. Of the other 19, 14 differ in the wording of an error or in where it says that it was thrown, since the instructions of the simple lowering have the place of their function. 3 use `arguments.callee`, which bronze's runtime refuses in a function that is given a scope, as here each is. 2 use `eval`, which a program that is built does not have.
 
 ## test262 against the definition
 
@@ -65,7 +86,7 @@ formal/.lake/build/bin/test262 scripts.txt [--all] [--only <part of a path>] [--
 
 `test262` runs the tests by the definition itself: `Js/Eval.lean` evaluates each function, in the realm of `Js/Builtins.lean`, and no code of bronze's but its parser has a part in it. A test runs strict and not, as its flags say. A body that can stop, of a generator or an async function, is run by the machine of `Js/Machine.lean` up to where it stops: that machine is proved to do what `Js/Eval.lean` says, and what a stop is and how the body goes on is said in `Js/Coroutine.lean`. A test that ends later than its script is judged once no job is left. Tests of modules and of what is no program are left out. A test with syntax that is not written out, or that needs a built-in there is none of, is counted as not covered and never as passed.
 
-Of 35,538 runs of the tests of the language, 31,782 pass, 1 fails, and 3,755 are not covered: 1,573 for `eval`, 849 for an expression of another kind, nearly all `import()`, 269 for `with`, 218 for `using`, and the rest mostly for built-ins there are none of here, such as `Function`, `Proxy` and regular expressions. Functions, methods, accessors, closures, `arguments`, parameters with patterns and defaults, destructuring, spread, `for`-`of`, `for`-`in` and `for await`, tagged templates, classes with their fields and private names, generators, async functions and async generators are covered here, beyond what `check` covers. The one that fails is `identifier-resolution/assign-to-global-undefined.js`: whether a name that no scope binds is there is asked when it is assigned to, where the standard asks before the value is evaluated. bronze does as the definition does.
+Of 35,538 runs of the tests of the language, 31,795 pass, 1 fails, and 3,742 are not covered: 1,573 for `eval`, 849 for an expression of another kind, nearly all `import()`, 269 for `with`, 218 for `using`, and the rest mostly for built-ins there are none of here, such as `Function`, `Proxy` and regular expressions. Functions, methods, accessors, closures, `arguments`, parameters with patterns and defaults, destructuring, spread, `for`-`of`, `for`-`in` and `for await`, tagged templates, classes with their fields and private names, generators, async functions and async generators are covered here, beyond what `check` covers. The one that fails is `identifier-resolution/assign-to-global-undefined.js`: whether a name that no scope binds is there is asked when it is assigned to, where the standard asks before the value is evaluated. bronze does as the definition does.
 
 ## What is proved
 
@@ -91,6 +112,8 @@ No proof uses `sorry` or an axiom of its own; `#print axioms` names Lean's three
 - What of a class `Js/Source.lean` writes otherwise for `check` than for test262: the constructor gives an object its fields and private names itself, and an iterator knows whether it is done. `Js/Read.lean` has what a class extends looked at before its constructor is made, as the standard has it; bronze does that just after, which nothing can tell.
 - That a function which stops goes on where it stopped. `await` and `yield` are operations of the platform here, which give what the function goes on with and how, and until then the platform may do anything. So it is proved of the body of a generator or an async function that it asks for the same, in the same order, as its source whatever it is given; that it is kept in between, and that a call, `next` or a settled promise runs it, is bronze's runtime and brass's coroutines, which no proof here is about. The steps that `Js/Forms.lean` writes for `await`, `yield` and `yield*` are not those that test262 is run on.
 - That a function which uses `arguments` is given them before its parameters: an array or the object of them, or, where bronze says that it may be (`argumentsIsCount`), how many there are, if there are no more than it has parameters.
+- That an assignment in a class to a name that nothing binds is written out as strict where the function around the class is not. Of a script for test262 it is not, and is as strict as the function.
+- That `bronze_raise`, which only functions lowered by `Js/Simple.lean` call, throws an error of the kind and with the message it is given, and that what compiled code compares the removals of a `for`-`in` with (`forin.guard`) is a Number.
 - A function's name, length and kind, which are not compared.
 - That no code of the program's can tell an object or array made with what is in it from one made empty and then given each, once their values are there; nor, in a function that has no `this` in it, whether that was made an object. `Js/Source.lean` reads literals and `this` so.
 - Lean's kernel, and its compiler, since `check` is a compiled program.

@@ -69,17 +69,17 @@ inductive Ctl (V : Type) where
 structure I (V : Type) where
   ctl : Ctl V
   block : Nat
-  vals : List V
+  vals : Array V
   exc : V
   deriving DecidableEq
 
 section
 variable {V : Type} [Lit V] (f : Func)
 
-def val (vals : List V) (a : Nat) : V := vals.getD a (lit .undef)
+def val (vals : Array V) (a : Nat) : V := vals[a]?.getD (lit .undef)
 
-def setAll (vals : List V) : List Nat → List V → List V
-  | p :: ps, v :: vs => setAll (vals.set p v) ps vs
+def setAll (vals : Array V) : List Nat → List V → Array V
+  | p :: ps, v :: vs => setAll (vals.setIfInBounds p v) ps vs
   | _, _ => vals
 
 def enter (s : I V) (t : Target) : I V :=
@@ -118,7 +118,7 @@ def step (s : I V) : Req V (I V) :=
     | some b => match b.body[i]? with
       | some x => ins s (i + 1) x
       | none => last f s b.last
-  | .value v d i => .next { s with ctl := .run i, vals := s.vals.set d v }
+  | .value v d i => .next { s with ctl := .run i, vals := s.vals.setIfInBounds d v }
   | .walk env (k + 1) slot u i => .parent env { s with ctl := .walk (lit .undef) k slot u i }
   | .walk env 0 slot u i => match u with
     | .get d name => .get env (.slot slot) { s with ctl := .value (lit .undef) d i } (match name with
@@ -147,7 +147,7 @@ def machine : Machine V (I V) where
 def start (args : List V) : I V where
   ctl := .run 0
   block := 0
-  vals := setAll (List.replicate f.values (lit .undef)) f.params ((List.range f.params.length).map fun i => args.getD i (lit .undef))
+  vals := setAll (Array.replicate f.values (lit .undef)) f.params ((List.range f.params.length).map fun i => args.getD i (lit .undef))
   exc := lit .undef
 
 /-- What a call of the function gives its parameters: first the scope it was made in, two values, the record around it and the module's -/

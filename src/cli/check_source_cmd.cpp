@@ -2,12 +2,12 @@
 
 #include "check/js_compare.h"
 #include "check/js_export.h"
+#include "check/js_import.h"
 #include "cli/driver_helpers.h"
-#include "lower/lower.h"
+#include "cli/lower_checked.h"
 #include "modules/modules.h"
 #include "support/diagnostics.h"
 #include "support/source.h"
-#include "types/infer.h"
 
 #include <algorithm>
 #include <atomic>
@@ -35,19 +35,16 @@ struct Checked {
     std::string written;  // the functions, if they are to be written out
 };
 
-Checked checkOne(const std::string& path, bool write) {
+// `simple`: what formal/ lowered the program's functions to, that they are to be instead.
+Checked checkOne(const std::string& path, bool write, const std::optional<std::string>& simple) {
     SourceSet sources;
     DiagnosticSink diags;
     modules::ModuleOptions options;
     options.settings = commandLineSettings();
-    const auto source = modules::loadProgram(path, sources, diags, options);
-    if (!source) return {std::nullopt, diags.render(sources), {}};
-    const auto inferred = types::inferModule(*source, diags, nullptr);
-    if (diags.hasErrors() || !inferred) return {std::nullopt, diags.render(sources), {}};
-    const auto lowered = lower::lowerModule(*source, diags, &*inferred, nullptr, &sources);
-    if (diags.hasErrors() || !lowered) return {std::nullopt, diags.render(sources), {}};
-    if (write) return {check::JsProgramCheck{}, {}, check::exportFunctions(*source, *lowered)};
-    return {check::compareWithSource(*source, *lowered), {}, {}};
+    const LoweredProgram lowered = lowerChecked(path, options, sources, diags, simple);
+    if (!lowered.il) return {std::nullopt, simple ? path + ": " + diags.render(sources) : diags.render(sources), {}};
+    if (write) return {check::JsProgramCheck{}, {}, check::exportFunctions(*lowered.source, *lowered.il)};
+    return {check::compareWithSource(*lowered.source, *lowered.il), {}, {}};
 }
 
 // `work` for each number under `count`, on a few threads.
@@ -89,7 +86,7 @@ int writeScripts(const std::vector<std::string>& paths, const std::string& to) {
 
 int dispatchCheckSourceArgs(int argc, char** argv) {
     std::vector<std::string> paths;
-    std::string only, to;
+    std::string only, to, simple;
     bool all = false, folder = false, scripts = false;
     size_t atLeast = 0;
     for (int i = 2; i < argc; ++i) {
@@ -101,6 +98,8 @@ int dispatchCheckSourceArgs(int argc, char** argv) {
             only = argv[++i];
         } else if (arg == "--export" && i + 1 < argc) {
             to = argv[++i];
+        } else if (arg == "--lowered" && i + 1 < argc) {
+            simple = argv[++i];
         } else if (arg == "--scripts") {
             scripts = true;
         } else if (scripts && std::filesystem::is_directory(arg, ec)) {
@@ -122,13 +121,28 @@ int dispatchCheckSourceArgs(int argc, char** argv) {
         }
     }
     if (paths.empty()) {
-        std::fputs("usage: bronze check-source <file.js or folder>... [--all] [--fn <name>] [--at-least <n>] [--export <file>]\n", stderr);
+        std::fputs("usage: bronze check-source <file.js or folder>... [--all] [--fn <name>] [--at-least <n>] [--export <file>] [--lowered <file>]\n", stderr);
         return 1;
     }
     std::sort(paths.begin(), paths.end());
     if (scripts) return writeScripts(paths, to);
     std::vector<Checked> checked(paths.size());
-    atOnce(paths.size(), [&](size_t i) { checked[i] = checkOne(paths[i], !to.empty()); });
+    if (simple.empty()) {
+        atOnce(paths.size(), [&](size_t i) { checked[i] = checkOne(paths[i], !to.empty(), std::nullopt); });
+    } else {
+        // One program for each file, in their order.
+        const std::optional<std::string> text = contentsOf(simple);
+        if (!text) {
+            std::fprintf(stderr, "error: cannot read '%s'\n", simple.c_str());
+            return 1;
+        }
+        const std::vector<std::string_view> programs = check::importedPrograms(*text);
+        if (programs.size() != paths.size()) {
+            std::fprintf(stderr, "error: %zu programs in '%s' for %zu files\n", programs.size(), simple.c_str(), paths.size());
+            return 1;
+        }
+        atOnce(paths.size(), [&](size_t i) { checked[i] = checkOne(paths[i], !to.empty(), std::string(programs[i])); });
+    }
 
     if (!to.empty()) {
         std::ofstream out(to, std::ios::binary);

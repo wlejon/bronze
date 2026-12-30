@@ -75,6 +75,27 @@ structure Code where
 
 def Code.all (c : Code) : List Raw := c.blocks.flatMap (·.code)
 
+/-- Whether one `super()` may run after another, if only after that threw. Compiled code gives a base the object that it already has, which
+is a new one only the first time. -/
+def Code.superTwice (c : Code) : Bool := Id.run do
+  let blocks := c.blocks.toArray
+  let calls (b : RawBlock) := (b.code.filter fun r => r.op = "call.super" || r.op = "call.super.spread").length
+  let next (b : RawBlock) : List Nat := b.handler.toList ++ b.code.flatMap fun r => (r.yes.toList ++ r.no.toList).map (·.block)
+  for b in blocks do
+    if calls b > 1 then return true
+    if calls b = 1 then
+      let mut todo := next b
+      let mut seen : Std.HashSet Nat := {}
+      repeat
+        let k :: rest := todo | break
+        todo := rest
+        if seen.contains k then continue
+        seen := seen.insert k
+        if let some to := blocks[k]? then
+          if calls to > 0 then return true
+          todo := next to ++ todo
+  return false
+
 def code : Sx → R Code
   | .list [.word scope, .word this, .nat params, .nat values, .list blocks] => do
     let blocks ← blocks.mapM fun
@@ -253,6 +274,10 @@ structure With where
   free : Nat
   free' : Nat
   held : Nat
+  second : Array Nat := #[]  -- the values that come with another, which has a place after all of the code's
+
+/-- Where what comes with the value `d` is: the `prototype` of a class, or what a name nothing declares was looked up as -/
+def With.besides (w : With) (d : Nat) : Nat := w.held + 1 + (w.second.idxOf? d).getD w.second.size
 
 /-- The slot the function `g`, that this one makes, is kept in -/
 def With.slotOf (w : With) (g : Nat) : Option Nat :=
@@ -293,11 +318,15 @@ def Raw.adopts (r : Raw) : Bool := r.op = "call.external" && r.key = some (Str.o
 
 def With.isBlank (w : With) (a : Nat) : Bool := w.code.all.any fun q => q.op = "const.undefined" && q.result = some a
 
+/-- Whether a value was made a property key: to make it one again gives the same, and does nothing -/
+def With.isKey (w : With) (a : Nat) : Bool := w.code.all.any fun q =>
+  q.result = some a && (q.op = "to.property_key" || (q.op = "call.external" && q.key = some (Str.of "bronze_to_property_key")))
+
 /-- Whether something is a class made here -/
 def With.isClass (w : With) (r : Raw) : Bool := r.op = "create.func" && ((w.program.ones[r.slot]?).bind (·.extending)).isSome
 
 /-- Where the `prototype` of the class `d` is, which nothing can change: it is read once here, when the class is made -/
-def With.prototypeOf (w : With) (d : Nat) : Nat := w.held + 1 + w.code.values + d
+def With.prototypeOf (w : With) (d : Nat) : Nat := w.besides d
 
 /-- A definition by a key that is not known: what it is, of which object, the key, and the function -/
 def With.computed (w : With) (r : Raw) : R (Option (String × Nat × Nat × Nat)) := match r.op, r.args with
@@ -416,7 +445,12 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
     | [a], _ => return [.move d a]
     | _, _ => no
   | "unbox" => match r.type with
-    | "f64" => one (.un .pos)
+    | "f64" =>
+      -- What `forin.guard` gave, for `forin.same`, which takes it as it is: that is a Number.
+      if !users.isEmpty && users.all (·.op = "forin.same") then match r.args with
+        | [a] => return [.move d a]
+        | _ => no
+      else one (.un .pos)
     | "bool" => one .truthy
     | _ => no
   | "num.truthy" => one .truthy
@@ -550,6 +584,13 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
       | _ => no
     | "bronze_this_unbound" => return [.op d (.raise .reference (uninitializedMessage sloppyThis)) []]
     | "bronze_derived_return_error" => return [.op d (.raise .type "Derived constructors may only return object or undefined") []]
+    | "bronze_raise" => match r.args with
+      | [k, m] =>
+        let kind := (w.code.all.find? (·.result = some k)).bind fun q => [ErrorKind.type, .reference, .range, .syntax][q.integer.toNat]?
+        match kind, (w.code.all.find? (·.result = some m)).bind (·.key) with
+        | some kind, some message => return [.op d (.raise kind (← named message)) []]
+        | _, _ => no
+      | _ => no
     | "bronze_put_unresolved" => match r.args with
       | [x, v, strict] => match (w.code.all.find? (·.result = some x)).bind (·.key), (w.code.all.find? (·.result = some strict)).map (·.integer != 0) with
         | some x, some strict => return [.op d (.host (.setGlobal (← named x) strict)) [v]]
@@ -780,11 +821,12 @@ def With.block (w : With) (k : Nat) (start : List Il.Ins) (b : RawBlock) : R Il.
           | [] => throw "a class that extends nothing"
         -- The key of what is defined is made a property key before the function is made.
         if let some (how, o, k, f) ← w.computed r then
-          return ← go (i + 1) (out ++ ([Il.Ins.op w.free .toKey [k]] ++ waiting ++ [Il.Ins.op w.free' (.host (.other how)) [o, w.free, f]]).toArray) [] found rest
+          let key : Il.Ins := if w.isKey k then .move w.free k else .op w.free .toKey [k]
+          return ← go (i + 1) (out ++ ([key] ++ waiting ++ [Il.Ins.op w.free' (.host (.other how)) [o, w.free, f]]).toArray) [] found rest
         let is ← ins w r
         if waits r rest then go (i + 1) out (waiting ++ is) found rest else
         if let some method := ← early r rest w.code then
-          let at_ := w.held + 1 + r.result.getD 0
+          let at_ := w.besides (r.result.getD 0)
           return ← go (i + 1) (out ++ is.toArray ++ #[Il.Ins.op at_ (.host (.get method)) [r.result.getD 0]]) waiting ((r.result.getD 0, at_) :: found) rest
         if r.op = "method.call" then match r.args with
           | o :: args =>
@@ -803,17 +845,19 @@ def Program.pair (p : Program) (i : Nat) (closing exact : Bool := false) : R (Fn
   let some o := p.ones[i]? | throw "no function"
   let f ← if closing then o.closing.getD o.fn else o.fn
   let c ← o.code
+  if c.superTwice then throw "a `super()` that may run after another"
   let n := c.values
   let kept := (p.kept.getD i []).length
   let module := if o.top then c.all.findSome? fun r => if r.op = "module.env.set" then r.args.head? else none else none
   let own := if o.top then module.getD (n + 2) else if kept = 0 then n + 1 else n + 2
   let w : With := { exact, program := p, self := i, one := o, code := c, env := if c.scope then 0 else n, given := n + 1, own, free := n + 3, free' := n + 4, held := n + 5 }
+  let w := { w with second := (c.all.filterMap fun (r : Raw) => if r.op = "global.get" || w.isClass r then r.result else none).toArray }
   let start : List Il.Ins :=
     if o.top then (if module.isSome then [] else [.const w.free .undef, .envCreate own w.free kept])
     else if kept = 0 then [] else [.envCreate own w.given kept]
   let blocks ← c.blocks.zipIdx.mapM fun (b, k) => w.block k (if k = 0 then start else []) b
   let params := (List.range c.params).drop (if c.scope then 1 else 0)
-  return (f, ⟨c.this, w.env :: w.given :: params, if c.all.any w.isClass then 3 * n + 6 else if c.all.any (·.op = "global.get") then 2 * n + 6 else n + 6,
+  return (f, ⟨c.this, w.env :: w.given :: params, n + 7 + w.second.size,
     blocks.toArray⟩)
 
 /-- The ways to read it (`closing`, `exact`), those that differ -/

@@ -1,4 +1,5 @@
-add_library(bronze_cli STATIC driver.cpp driver_build_cache.cpp driver_merge_feedback.cpp link.cpp driver_helpers.cpp tfb_inspect.cpp inspect_cmd.cpp verify_lowering_cmd.cpp check_source_cmd.cpp)
+add_library(bronze_cli STATIC driver.cpp driver_build_cache.cpp driver_merge_feedback.cpp link.cpp driver_helpers.cpp tfb_inspect.cpp inspect_cmd.cpp verify_lowering_cmd.cpp check_source_cmd.cpp lower_checked.cpp lower_proved.cpp
+    ../host/cli_proc.cpp)
 add_library(bronze::cli ALIAS bronze_cli)
 target_include_directories(bronze_cli PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
@@ -13,7 +14,7 @@ endif()
 add_executable(bronze main.cpp run.cpp wasm_cmd.cpp debug_cmd.cpp debug_dap.cpp debug_script.cpp
     explain.cpp heap_cmd.cpp test_cmd.cpp test_lib_assert.cpp test_lib_node.cpp test_report.cpp test_worker.cpp
     tiers_cmd.cpp tiers_compare.cpp tiers_reduce.cpp
-    ../host/cli_sys.cpp ../host/cli_heap.cpp ../host/cli_proc.cpp)
+    ../host/cli_sys.cpp ../host/cli_heap.cpp)
 target_link_libraries(bronze PRIVATE bronze::cli bronze::wasm_wast bronze::wasm_wasi bronze::wasm_text
     bronze::eval brass::fast_new)
 if(MSVC)

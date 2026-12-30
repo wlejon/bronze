@@ -195,13 +195,16 @@ partial def functionOf (kind : String) : Sx → R Fn
     let p := if !kind.endsWith "generator" then p else
       { p with body := [.let isReturning (some (.lit (.bool false))), .tryCatch (stopping (kind = "async-generator") p.body) (some "%thrown")
         [.ite (.ident isReturning) [.ret (some (.ident "%thrown"))] [.throw (.ident "%thrown")]]] }
-    let first ← first.mapM fun e => return Stmt.expr (← expr strict e)
+    -- What an arrow in it reads as its `new.target`
+    let isTarget : Sx → Bool | .list [.word "bind-new-target"] => true | _ => false
+    let target : List Stmt := if first.any isTarget then [.const "new.target" (other "new target" [])] else []
+    let first ← (first.filter (!isTarget ·)).mapM fun e => return Stmt.expr (← expr strict e)
     let sloppy ← bindsThis
     let this : List Stmt := match usesThis with
       | "none" => if first.isEmpty then [] else [.const sloppyThis (.ident "this")]
       | "derived" => [.declare sloppyThis true, .let isBound (some (.lit (.bool false)))]
       | _ => [.const sloppyThis (if strict then .ident "this" else sloppy)]
-    return ⟨p.names ++ p.rest.toList, this ++ first ++ (if usesThis = "derived" then ofDerived p.body else p.body), strict⟩
+    return ⟨p.names ++ p.rest.toList, this ++ target ++ first ++ (if usesThis = "derived" then ofDerived p.body else p.body), strict⟩
   | _ => .error "a function of another kind"
 def function : Sx → R Fn := functionOf ""
 

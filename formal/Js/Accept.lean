@@ -56,7 +56,7 @@ theorem carries_il (il : Il.Func) : Carries (Il₂ il) (Il.machine il) Il.I.map 
 
 theorem start_map {g : T → Value} (hg : ∀ v, g (lit v) = lit v) (il : Il.Func) (args : List T) :
     (Il.start il args).map g = Il.start il (args.map g) := by
-  simp only [Il.start, Il.I.map, Il.Ctl.map, ← Il.setAll_map, List.map_replicate, List.map_map, hg]
+  simp only [Il.start, Il.I.map, Il.Ctl.map, ← Il.setAll_map, Array.map_replicate, List.map_map, hg]
   congr 2
   apply List.map_congr_left
   intro i _
