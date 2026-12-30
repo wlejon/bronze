@@ -23,6 +23,13 @@ std::vector<uint16_t> importedModules(const ModuleFile& file) {
     for (const auto* exp : file.exports) {
         if (exp->hasFrom) follow(edgeKey(exp->fromSpecifier, exp->attributeType));
     }
+    // What is left is what it reaches by `import()`, where the program holds
+    // that too (ModuleOptions::importsAtRun is off): evaluated before the file,
+    // whose namespace bindings read it. A CommonJS file's are its requires.
+    if (file.commonjs) return out;
+    for (const auto& [key, dep] : file.deps) {
+        if (std::ranges::find(out, dep) == out.end()) out.push_back(dep);
+    }
     return out;
 }
 
