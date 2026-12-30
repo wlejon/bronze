@@ -130,6 +130,7 @@ struct State {
 struct ThreadShapes {
     std::unordered_map<const Shape*, std::string> shapeNames;
     std::unordered_map<const Shape*, std::string> protoNames;
+    std::string dictionaryName;  // the last dictionary's named, for as long as it takes to use it
     // The shapes named here that were not dictionaries when named: shape-tree
     // nodes, which live as long as the thread's arena, so the heap walk at the
     // write may follow them (a dictionary shape goes with its object).
@@ -188,10 +189,12 @@ Module* moduleOf(State& s, uint64_t digest, uint32_t sites) {
 
 const std::string& shapeName(const Shape* shape) {
     ThreadShapes& t = t_shapes;
+    // Another object's dictionary may come to stand where this one is.
+    if (shape != nullptr && shape->isDictionary()) return t.dictionaryName = typeFeedbackShapeName(shape, t.protoNames);
     auto it = t.shapeNames.find(shape);
     if (it == t.shapeNames.end()) {
         it = t.shapeNames.emplace(shape, typeFeedbackShapeName(shape, t.protoNames)).first;
-        if (shape != nullptr && !shape->isDictionary()) t.plainNamed.insert(shape);
+        if (shape != nullptr) t.plainNamed.insert(shape);
     }
     return it->second;
 }
@@ -841,6 +844,9 @@ LiveHarvestSnapshot rtIcHarvestSnapshotLive(
                 }
                 if ((word >> 63) != 0) {
                     const auto* sh = reinterpret_cast<const Shape*>(word & ~(uint64_t{1} << 63));
+                    // A dictionary object's, dead since (dictionary.cpp
+                    // retireDictionaryShape).
+                    if (sh != nullptr && sh->root == nullptr) sh = nullptr;
                     if (sh != nullptr) noteShapeChain(sh);
                     out.slowLast.emplace_back(i, sh != nullptr ? shapeName(sh) : std::string("*other*"));
                     continue;

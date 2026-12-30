@@ -290,6 +290,50 @@ void Dictionary::releaseMemory() noexcept {
     live_ = 0;
 }
 
+namespace {
+
+// The shapes of dead dictionary objects, for the next ones: linked by `parent`,
+// their `root` null. They are never given back while the thread runs, because a
+// site keeps the shape it saw last without a cache's care for it (il/feedback_site.h
+// kLastShapeArm), and the tier-2 compiler's snapshot reads that word whenever a
+// function gets hot (ic_harvest.cpp rtIcHarvestSnapshotLive): what it names is a
+// shape always, if perhaps a later object's.
+thread_local constinit Shape* t_deadShapes = nullptr;
+thread_local constinit bool t_poolClosed = false;
+
+struct PoolCloser {
+    ~PoolCloser() {
+        t_poolClosed = true;
+        while (Shape* shape = t_deadShapes) {
+            t_deadShapes = shape->parent;
+            delete shape;
+        }
+    }
+};
+
+void retireDictionaryShape(Shape* shape) {
+    if (t_poolClosed) {
+        delete shape;
+        return;
+    }
+    static thread_local PoolCloser closer;
+    (void)closer;
+    shape->dict = nullptr;
+    shape->root = nullptr;
+    shape->parent = t_deadShapes;
+    t_deadShapes = shape;
+}
+
+Shape* newDictionaryShape() {
+    Shape* shape = t_deadShapes;
+    if (shape == nullptr) return new Shape();
+    t_deadShapes = shape->parent;
+    shape->~Shape();
+    return new (shape) Shape();
+}
+
+}  // namespace
+
 // What the object's death releases, through a collector finalizer on it: the
 // dictionary and its private shape, which nothing else names once the object
 // is gone — no inline cache, enumeration cache or prototype walk ever keeps a
@@ -309,9 +353,8 @@ void releaseDictionaryShape(void* shapePtr) {
         d->releaseMemory();
         return;
     }
-    shape->dict = nullptr;
     delete d;
-    delete shape;
+    retireDictionaryShape(shape);
 }
 
 // A dictionary object's shape is PRIVATE to that object: minted fresh here,
@@ -327,7 +370,7 @@ void releaseDictionaryShape(void* shapePtr) {
 // dictionary objects — a map per request, a record that had a key deleted —
 // does not grow the arena by one shape and one table each.
 static Shape* createDictionaryShape(Shape* from) {
-    Shape* dict = new Shape();
+    Shape* dict = newDictionaryShape();
     dict->root = from->root;
     dict->dict = new Dictionary();
     // The object keeps its storage, and with it its inline capacity.
@@ -391,7 +434,7 @@ void ObjectHeader::reshapeDictionary(Rooted<Value>& self) {
     Shape* old = obj->shape;
     if (!old || !old->isDictionary()) return;
     if (old->used_as_prototype) bumpProtoMutationEpoch();
-    Shape* fresh = new Shape();
+    Shape* fresh = newDictionaryShape();
     fresh->root = old->root;
     fresh->dict = new Dictionary(*old->dict);
     fresh->dict->shared = false;
@@ -417,7 +460,7 @@ void ObjectHeader::detachCachedDictShape(ObjectHeader* obj) {
     Shape* old = obj->shape;
     Dictionary* d = old->dict;
     if (!d || !d->was_read_cached) return;
-    Shape* fresh = new Shape();
+    Shape* fresh = newDictionaryShape();
     fresh->root = old->root;
     fresh->copyInlineSlots(old);
     fresh->mega_hash = nextShapeMegaHash();
