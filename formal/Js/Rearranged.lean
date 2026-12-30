@@ -26,6 +26,7 @@ def Program.rules (p : Program) (i : Nat) (closing exact : Bool) : List String :
   let w : With := { exact, program := p, self := i, one := o, code := c, env := 0, given := 0, own := 0, called := 0, free := 0, free' := 0, held := 0 }
   let all := c.all
   let has (op : String) : Bool := all.any (·.op = op)
+  let asked (g : Nat) : Bool := (p.askedAt g).isSome
   let rec inTurn (f : Raw → List Raw → Bool) : List Raw → Bool
     | [] => false
     | r :: rest => f r rest || inTurn f rest
@@ -34,8 +35,10 @@ def Program.rules (p : Program) (i : Nat) (closing exact : Bool) : List String :
     | .ok (some _) => true
     | _ => false
   return [
-    (byName[0], has "call.direct" || has "func.ref"),
-    (byName[1], !o.unmade.isEmpty),
+    (byName[0], all.any fun r => ["call.direct", "func.ref"].contains r.op && !asked r.slot),
+    (byName[1], o.unmade.any fun u => !asked u.1),
+    ("the one object of a function is there from where that is declared", o.unmade.any fun u => asked u.1),
+    ("a call by its name of a function that has one object is one of that", all.any fun r => r.op = "call.direct" && asked r.slot),
     ("a function declared is made later", !o.later.isEmpty),
     (byMoves[0], anywhere waits),
     (byMoves[1], anywhere looksEarly),

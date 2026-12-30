@@ -193,6 +193,8 @@ structure Program where
   ones : Std.HashMap Nat One := {}
   /-- Of each function, those it makes that are in a slot of a record that only this has -/
   kept : Std.HashMap Nat (List Nat) := {}
+  /-- Each function made by a module that compiled code asks for the one object of (`func.ref`): its slot in the module's record, after those of the code -/
+  asked : Std.HashMap Nat Nat := {}
 
 def one (maker : Sx) (kind : String) (source compiled : Sx) (why : Option Str) (name : Str) (hints unmade later : List Sx) : R One := do
   let from_ ← match maker with
@@ -223,14 +225,25 @@ def Program.add (p : Program) : Sx → R Program
 
 /-- With what each function keeps, of those that it makes, for calls by their names -/
 def Program.whole (p : Program) : Program :=
-  let called : Std.HashSet Nat := p.ones.fold (init := {}) fun s _ o => match o.code with
-    | .ok c => c.all.foldl (fun s r => if r.op = "call.direct" || r.op = "func.ref" then s.insert r.slot else s) s
+  let named (op : String) : Std.HashSet Nat := p.ones.fold (init := {}) fun s _ o => match o.code with
+    | .ok c => c.all.foldl (fun s r => if r.op = op then s.insert r.slot else s) s
     | .error _ => s
+  let (called, refs) := (named "call.direct", named "func.ref")
   let unmade : Std.HashSet Nat := p.ones.fold (init := {}) fun s _ o => o.unmade.foldl (fun s u => s.insert u.1) s
-  let kept := p.ones.fold (init := ({} : Std.HashMap Nat (List Nat))) fun k g o => match o.maker with
-    | some f => if called.contains g || unmade.contains g then k.insert f (g :: k.getD f []) else k
-    | none => k
-  { p with kept := kept.map fun _ gs => gs.mergeSort }
+  let asked (f g : Nat) : Bool := refs.contains g && (p.ones[f]?).any fun m => m.top && m.maker.isNone
+  let those (which : Nat → Nat → Bool) : Std.HashMap Nat (List Nat) :=
+    (p.ones.fold (init := ({} : Std.HashMap Nat (List Nat))) fun k g o => match o.maker with
+      | some f => if which f g then k.insert f (g :: k.getD f []) else k
+      | none => k).map fun _ gs => gs.mergeSort
+  -- How many slots the record of a module has in its code
+  let slots (f : Nat) : Nat := match (p.ones[f]?).bind (·.code.toOption) with
+    | some c => ((c.all.find? fun r => r.op = "env.create" && c.all.any fun q => q.op = "module.env.set" && q.args.head? = r.result).map (·.integer.toNat)).getD 0
+    | none => 0
+  { p with asked := (those asked).fold (init := {}) fun s f gs => gs.zipIdx.foldl (fun s (g, k) => s.insert g (slots f + k)) s
+           kept := those fun f g => (called.contains g || refs.contains g || unmade.contains g) && !asked f g }
+
+/-- The slot of the module's record that has the one object of `g`, if that is asked for -/
+def Program.askedAt (p : Program) (g : Nat) : Option Nat := p.asked[g]?
 
 /-- The functions around it, the nearest first -/
 def Program.makers (p : Program) (i : Nat) : List Nat := go 64 i
@@ -299,8 +312,17 @@ def With.keeping (w : With) : List Il.Ins := if w.real then [] else match (w.pro
   | 0 => []
   | n => .envCreate w.own w.given n :: (List.range n).map fun k => .envBlank w.own 0 k
 
+/-- `d` is the module's record. -/
+def With.module (w : With) (d : Nat) : Il.Ins := if w.one.top || w.real then .move d w.given else .envUp d w.given (w.program.level w.self)
+
+/-- The module's record is made, with `n` slots and those for the functions that are asked for, which have no value yet. -/
+def With.makesModule (w : With) (parent n : Nat) : List Il.Ins :=
+  let more := (w.program.asked.toList.filter fun (g, _) => ((w.program.ones[g]?).bind (·.maker)) = some w.self).length
+  .envCreate w.given parent (n + more) :: (List.range more).map fun k => .envBlank w.given 0 (n + k)
+
 /-- `d` is the function `g`. -/
 def With.function (w : With) (d g : Nat) : R (List Il.Ins) := do
+  if let some slot := w.program.askedAt g then return [w.module d, .envGet d d 0 slot none]
   if ((w.program.ones[g]?).bind (·.maker)) = some w.self then
     let some slot := w.slotOf g | throw "a call of a function that is not kept"
     return [.envGet d w.own 0 slot none]
@@ -317,9 +339,10 @@ def With.function (w : With) (d g : Nat) : R (List Il.Ins) := do
 
 /-- The function `g` is made, in the record `env`, and is `d`. -/
 def With.makes (w : With) (d g env : Nat) : List Il.Ins :=
-  if w.real then [.op d (.host (.closure g)) [env, w.given]] else .op d (.host (.closure g)) [env, w.own] :: match w.slotOf g with
-    | some slot => [.envSet w.own 0 slot d]
-    | none => []
+  .op d (.host (.closure g)) [env, if w.real then w.given else w.own] :: match w.program.askedAt g, w.slotOf g with
+    | some slot, _ => [.envSet w.given 0 slot d]
+    | none, some slot => if w.real then [] else [.envSet w.own 0 slot d]
+    | none, none => []
 
 def Raw.isConst (r : Raw) : Bool := r.op.startsWith "const." || r.op = "box"
 
@@ -441,6 +464,7 @@ def With.directly (w : With) (d : Nat) (r : Raw) (args : List Nat) : R (List Il.
     | e :: _ => pure ([Il.Ins.envUp w.called e r.integer.toNat], w.called)
     | [] => throw "a direct call without the scope it gives"
   let this := r.depth / 2 % 2 = 1
+  let w := { w with exact := w.exact || w.inOrder }
   let given ← if r.depth ≥ 8 then do
       let some all := args.getLast?.bind w.restOf | throw "a direct call with an array for a rest parameter"
       let args := args.dropLast
@@ -715,7 +739,7 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
     if w.code.all.any fun q => q.op = "template.cached" && q.integer = r.integer then return [.const d .undef]
     return [.op d (.host (.other (← w.templateOf r))) []]
   | "env.create" => match r.args with
-    | [p] => return [.envCreate d p r.integer.toNat]
+    | [p] => return if w.one.top && d = w.given then w.makesModule p r.integer.toNat else [.envCreate d p r.integer.toNat]
     | _ => no
   | "env.get" => match r.args with
     | [e] => return [.envGet d e r.depth r.slot none]
@@ -729,7 +753,7 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
   | "env.init.tdz" => match r.args with
     | [e] => return [.envBlank e r.depth r.slot]
     | _ => no
-  | "module.env.get" => return [if w.one.top || w.real then .move d w.given else .envUp d w.given (w.program.level w.self)]
+  | "module.env.get" => return [w.module d]
   | "module.env.set" => if w.one.top && r.args = [w.given] then return [] else no
   | "to.int32" => match r.args with
     | [a] => return [.const free (.num (Num.ofInt 0)), .op d (.bin .bor) [a, free]]
@@ -766,8 +790,10 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
     if r.depth / 4 % 2 = 1 then .error "a direct call of a function with `arguments`"
     if r.depth % 2 = 1 && !w.rightScope r then .error "a direct call with a scope that is not seen to be the function's"
     let args := r.args.drop (r.depth % 2)
-    let f ← if w.real then return ← w.directly d r args else w.function w.called r.slot
-    let free := w.called
+    let asked := (w.program.askedAt r.slot).isSome
+    if w.real && !asked then return ← w.directly d r args
+    let free := if asked then w.free else w.called
+    let f ← w.function free r.slot
     if r.depth ≥ 8 then
       let some all := args.getLast?.bind w.restOf | throw "a direct call with an array for a rest parameter"
       let args := args.dropLast
@@ -824,19 +850,21 @@ def With.isMoved (w : With) (r : Raw) : Bool :=
 made before -/
 def With.besideIn (w : With) (code : List Raw) (block : Nat) : List (Nat × R (List Il.Ins)) :=
   let order (g : Nat) : Nat := (w.one.first.idxOf? g).getD w.one.first.length
-  let all := (if w.real then [] else w.one.unmade.map (·, false)) ++ w.one.later.map (·, true)
+  let asked (g : Nat) : Bool := (w.program.askedAt g).isSome
+  let all := (w.one.unmade.filter fun u => !w.real || asked u.1).map (·, false) ++ w.one.later.map (·, true)
   let all := all.mergeSort fun (x, _) (y, _) => order x.1 < order y.1 || (order x.1 = order y.1 && x.1 ≤ y.1)
   all.filterMap fun ((g, b, at_), made) =>
     if b ≠ block then none else
     if made then some (at_, (w.moved g).flatMapM (ins w)) else
-    let (is, e) := w.scopeOf g
+    let held := if asked g then w.free' else w.held
+    let (is, e) := { w with held := if asked g then w.free else held }.scopeOf g
     -- A declaration's function is made before anything is done: as soon as there is the scope it is made in, and those declared before it are made.
     let from_ := match is with
       | .envUp _ e _ :: _ => e
       | _ => e
     let waitsFor (r : Raw) : Bool := r.result = some from_ || r.result = some w.given || (r.op = "create.func" && order r.slot < order g)
     let at_ := if w.one.first.contains g then at_ - ((code.take at_).reverse.takeWhile (!waitsFor ·)).length else at_
-    some (at_, .ok (is ++ w.makes w.held g e))
+    some (at_, .ok (is ++ w.makes held g e))
 
 /-- That of one instruction -/
 def before (all : List (Nat × R (List Il.Ins))) (i : Nat) : R (List Il.Ins) := (all.filter (·.1 = i)).flatMapM (·.2)
@@ -942,9 +970,9 @@ def Program.pair (p : Program) (i : Nat) (closing exact real inOrder : Bool := f
   let module := if o.top then c.all.findSome? fun r => if r.op = "module.env.set" then r.args.head? else none else none
   let given := module.getD (n + 1)
   let own := if (p.kept.getD i []).isEmpty then given else n + 2
-  let w : With := { real, inOrder, exact := exact || (real && inOrder), program := p, self := i, one := o, code := c, env := if c.scope then 0 else n, given, own, called := n + 6, free := n + 3, free' := n + 4, held := n + 5 }
+  let w : With := { real, inOrder, exact, program := p, self := i, one := o, code := c, env := if c.scope then 0 else n, given, own, called := n + 6, free := n + 3, free' := n + 4, held := n + 5 }
   let w := { w with second := (c.all.filterMap fun (r : Raw) => if r.op = "global.get" || w.isClass r then r.result else none).toArray }
-  let start : List Il.Ins := if o.top && module.isNone then [.const w.free .undef, .envCreate given w.free 0] else []
+  let start : List Il.Ins := if o.top && module.isNone then .const w.free .undef :: w.makesModule w.free 0 else []
   let keepsAt ← w.keepsAt
   let blocks ← c.blocks.zipIdx.mapM fun (b, k) => w.block k (if k = 0 then start else []) (if k = 0 then some keepsAt else none) b
   let params := (List.range c.params).drop (if c.scope then 1 else 0)

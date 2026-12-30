@@ -176,9 +176,10 @@ def Program.around (p : Program) (inside : Std.HashMap Nat (List String)) (flags
       | .module up slot => some ⟨true, level + up, slot⟩
       | .function _ => none
     let place := own.or <| h.places.findSome? fun
-      | .function g => match p.keeps i g with
-        | .ok (up, slot) => some ⟨true, up, slot⟩
-        | .error _ => none
+      | .function g => match p.askedAt g, p.keeps i g with
+        | some slot, _ => some ⟨true, level, slot⟩
+        | none, .ok (up, slot) => some ⟨true, up, slot⟩
+        | none, .error _ => none
       | _ => none
     (⟨h.name, place, flags.getD (p.binder inside i h.name) ⟨false, false, false, none⟩⟩ : Outer)
   let reach (ofModule : Bool) (least : Option Nat) : Option Nat := outers.foldl (init := least) fun d q => match q.place with
