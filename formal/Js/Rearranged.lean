@@ -1,17 +1,21 @@
 /-
 Which functions Read.lean reads otherwise than one instruction after the other,
 each for what it does itself, and by which of its rules. Every rule says that
-nothing can tell the difference, and no proof here is of that: so these are
-the functions of which more is trusted than what an instruction does.
+nothing can tell the difference, and but for two (`byName`) no proof here is of
+that: so these are the functions of which more is trusted than what an
+instruction does.
 -/
 import Js.Read
 namespace Js.Read
+
+/-- Two rules that are proved, and not trusted, of a program each function of which `Erase.erases` accepts (Literal.lean) -/
+def byName : List String := ["a function called by its name is one that was made", "a function that compiled code has no object of is made"]
 
 /-- The rules by which the function `i` is read -/
 def Program.rules (p : Program) (i : Nat) (closing exact : Bool) : List String := Id.run do
   let some o := p.ones[i]? | return []
   let .ok c := o.code | return []
-  let w : With := { exact, program := p, self := i, one := o, code := c, env := 0, given := 0, own := 0, free := 0, free' := 0, held := 0 }
+  let w : With := { exact, program := p, self := i, one := o, code := c, env := 0, given := 0, own := 0, called := 0, free := 0, free' := 0, held := 0 }
   let all := c.all
   let has (op : String) : Bool := all.any (·.op = op)
   let rec inTurn (f : Raw → List Raw → Bool) : List Raw → Bool
@@ -22,8 +26,8 @@ def Program.rules (p : Program) (i : Nat) (closing exact : Bool) : List String :
     | .ok (some _) => true
     | _ => false
   return [
-    ("a function called by its name is one that was made", has "call.direct" || has "func.ref"),
-    ("a function that compiled code has no object of is made", !o.unmade.isEmpty),
+    (byName[0], has "call.direct" || has "func.ref"),
+    (byName[1], !o.unmade.isEmpty),
     ("a function declared is made later", !o.later.isEmpty),
     ("something new is made after the method it is for is looked up", anywhere waits),
     ("a method of a built-in object is looked up when that is", anywhere looksEarly),

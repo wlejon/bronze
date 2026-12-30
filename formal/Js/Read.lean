@@ -10,6 +10,10 @@ record that only this has, which is the module's own for functions of the top
 level, and else one between the module's and the function's that makes it. A
 call by a name is then one of the object in that slot.
 
+With `real` a function is read as it runs, without those objects: a call by a
+name runs the code of the function. That this does what the other reading does
+is what Erase.lean compares, and is proved.
+
 A form there is no meaning for here is not covered, and is never guessed at.
 -/
 import Js.Functions
@@ -237,7 +241,7 @@ where
 def Program.isTop (p : Program) (i : Nat) : Bool := (p.ones[i]?).any (·.top)
 
 /-- Whether a call of the function has a record of its own between the module's and what it makes -/
-def Program.between (p : Program) (i : Nat) : Bool := !p.isTop i && !(p.kept.getD i []).isEmpty
+def Program.between (p : Program) (i : Nat) : Bool := !(p.kept.getD i []).isEmpty
 
 /-- How many of those there are from the one the function is given to the module's -/
 def Program.level (p : Program) (i : Nat) : Nat := ((p.makers i).filter p.between).length
@@ -248,7 +252,7 @@ def Program.keeps (p : Program) (f g : Nat) : R (Nat × Nat) := do
   let around := p.makers f
   if !around.contains m then throw "a call of a function that is not made around it"
   let some k := (p.kept.getD m []).idxOf? g | throw "a call of a function that is not kept"
-  return (((around.takeWhile (· ≠ m)).filter p.between).length, if p.isTop m then p.slots + k else k)
+  return (((around.takeWhile (· ≠ m)).filter p.between).length, k)
 
 /-! ## The instructions -/
 
@@ -263,6 +267,7 @@ def operator? : String → Option BinOp
 
 /-- What a compiled function's instructions are read with: the function, and values that it has here besides its own -/
 structure With where
+  real : Bool := false     -- calls by a name are what they are, and no object is made that compiled code does not make (Erase.lean)
   exact : Bool             -- a call by a name was written with each argument it has
   program : Program
   self : Nat
@@ -271,17 +276,24 @@ structure With where
   env : Nat                -- the record around it
   given : Nat              -- the module's, or the one before that
   own : Nat                -- the one that what it makes is given for that
+  called : Nat             -- a function that is called by its name
   free : Nat
   free' : Nat
   held : Nat
   second : Array Nat := #[]  -- the values that come with another, which has a place after all of the code's
 
 /-- Where what comes with the value `d` is: the `prototype` of a class, or what a name nothing declares was looked up as -/
-def With.besides (w : With) (d : Nat) : Nat := w.held + 1 + (w.second.idxOf? d).getD w.second.size
+def With.besides (w : With) (d : Nat) : Nat := w.called + 1 +(w.second.idxOf? d).getD w.second.size
 
 /-- The slot the function `g`, that this one makes, is kept in -/
 def With.slotOf (w : With) (g : Nat) : Option Nat :=
-  ((w.program.kept.getD w.self []).idxOf? g).map fun k => if w.one.top then w.program.slots + k else k
+  (w.program.kept.getD w.self []).idxOf? g
+
+/-- The record for the functions that are kept. Its slots have no value until those are made: to call one before that is to be stuck, so a
+function that may is not accepted. -/
+def With.keeping (w : With) : List Il.Ins := if w.real then [] else match (w.program.kept.getD w.self []).length with
+  | 0 => []
+  | n => .envCreate w.own w.given n :: (List.range n).map fun k => .envBlank w.own 0 k
 
 /-- `d` is the function `g`. -/
 def With.function (w : With) (d g : Nat) : R (List Il.Ins) := do
@@ -301,7 +313,7 @@ def With.function (w : With) (d g : Nat) : R (List Il.Ins) := do
 
 /-- The function `g` is made, in the record `env`, and is `d`. -/
 def With.makes (w : With) (d g env : Nat) : List Il.Ins :=
-  .op d (.host (.closure g)) [env, w.own] :: match w.slotOf g with
+  if w.real then [.op d (.host (.closure g)) [env, w.given]] else .op d (.host (.closure g)) [env, w.own] :: match w.slotOf g with
     | some slot => [.envSet w.own 0 slot d]
     | none => []
 
@@ -418,6 +430,21 @@ def With.rightScope (w : With) (r : Raw) : Bool :=
     | some given, some made => given = made
     | _, _ => false
   | _, _ => false
+
+/-- A call of a function by its name as what it is: its code is run with a scope that the call gives it, if it has one, and the module's record -/
+def With.directly (w : With) (d : Nat) (r : Raw) (args : List Nat) : R (List Il.Ins) := do
+  let (scope, env) ← if r.depth % 2 = 0 then pure ([Il.Ins.const w.called .undef], w.called) else match r.args with
+    | e :: _ => pure ([Il.Ins.envUp w.called e r.integer.toNat], w.called)
+    | [] => throw "a direct call without the scope it gives"
+  let this := r.depth / 2 % 2 = 1
+  let given ← if r.depth ≥ 8 then do
+      let some all := args.getLast?.bind w.restOf | throw "a direct call with an array for a rest parameter"
+      let args := args.dropLast
+      let args := if this then args.drop 1 else args
+      pure (if all.isEmpty then w.passed args else args ++ all)
+    else pure (w.passed (if this then args.drop 1 else args))
+  let of := if this then args.take 1 else [w.free']
+  return scope ++ [.const w.free' .undef, .op d (.host (.direct r.slot)) (env :: w.given :: of ++ given)]
 
 /-- An instruction, as those of the machine -/
 def ins (w : With) (r : Raw) : R (List Il.Ins) := do
@@ -684,10 +711,7 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
     if w.code.all.any fun q => q.op = "template.cached" && q.integer = r.integer then return [.const d .undef]
     return [.op d (.host (.other (← w.templateOf r))) []]
   | "env.create" => match r.args with
-    | [p] =>
-      -- The module's record has the functions of the top level besides.
-      let more := if w.one.top && d = w.own then (w.program.kept.getD w.self []).length else 0
-      return [.envCreate d p (r.integer.toNat + more)]
+    | [p] => return [.envCreate d p r.integer.toNat]
     | _ => no
   | "env.get" => match r.args with
     | [e] => return [.envGet d e r.depth r.slot none]
@@ -701,8 +725,8 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
   | "env.init.tdz" => match r.args with
     | [e] => return [.envBlank e r.depth r.slot]
     | _ => no
-  | "module.env.get" => return [if w.one.top then .move d w.own else .envUp d w.given (w.program.level w.self)]
-  | "module.env.set" => if w.one.top && r.args = [w.own] then return [] else no
+  | "module.env.get" => return [if w.one.top || w.real then .move d w.given else .envUp d w.given (w.program.level w.self)]
+  | "module.env.set" => if w.one.top && r.args = [w.given] then return [] else no
   | "to.int32" => match r.args with
     | [a] => return [.const free (.num (Num.ofInt 0)), .op d (.bin .bor) [a, free]]
     | _ => no
@@ -738,14 +762,15 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
     if r.depth / 4 % 2 = 1 then .error "a direct call of a function with `arguments`"
     if r.depth % 2 = 1 && !w.rightScope r then .error "a direct call with a scope that is not seen to be the function's"
     let args := r.args.drop (r.depth % 2)
-    let f ← w.function free r.slot
+    let f ← if w.real then return ← w.directly d r args else w.function w.called r.slot
+    let free := w.called
     if r.depth ≥ 8 then
       let some all := args.getLast?.bind w.restOf | throw "a direct call with an array for a rest parameter"
       let args := args.dropLast
       let this := if r.depth / 2 % 2 = 1 then args.take 1 else [w.free']
       let args := args.drop (r.depth / 2 % 2)
       return f ++ [.const w.free' .undef, .op d (.host .call) (free :: this ++ if all.isEmpty then w.passed args else args ++ all)]
-    if r.depth ≥ 2 then return f ++ [.op d (.host .call) (free :: args.take 1 ++ w.passed (args.drop 1))]
+    if r.depth ≥ 2 then return f ++ [.const w.free' .undef, .op d (.host .call) (free :: args.take 1 ++ w.passed (args.drop 1))]
     return f ++ [.const w.free' .undef, .op d (.host .call) (free :: w.free' :: w.passed args)]
   | "exc.take" => return [.take d]
   | "immutable.assign" => return [.op d (.raise .type (constantMessage (← key))) []]
@@ -761,11 +786,11 @@ def last (undef : Nat) (r : Raw) : R (Option (List Il.Ins × Il.Last)) :=
   | "jump", _, _, _ | "br", _, _, _ | "ret", _, _, _ | "throw", _, _, _ => .error "a way on of another kind"
   | _, _, _, _ => .ok none
 
-/-- The scope of a function that compiled code has no object of: the one it is called with. It is `w.free'` or a value there is. -/
+/-- The scope of a function that compiled code has no object of: the one it is called with. It is `w.held` or a value there is. -/
 partial def With.scopeOf (w : With) (g : Nat) (deep : Nat := 0) : List Il.Ins × Nat :=
   let calls (c : Code) : Option (Nat × Nat) := c.all.findSome? fun r =>
     if r.op = "call.direct" && r.slot = g && r.depth % 2 = 1 then r.args.head?.map (·, r.integer.toNat) else none
-  let out (is : List Il.Ins) (e up : Nat) : List Il.Ins × Nat := if up = 0 then (is, e) else (is ++ [.envUp w.free' e up], w.free')
+  let out (is : List Il.Ins) (e up : Nat) : List Il.Ins × Nat := if up = 0 then (is, e) else (is ++ [.envUp w.held e up], w.held)
   match calls w.code with
   | some (e, up) => out [] e up
   | none =>
@@ -778,7 +803,7 @@ partial def With.scopeOf (w : With) (g : Nat) (deep : Nat := 0) : List Il.Ins ×
             | some r => r.args.head?.map fun e => out [] e up
             | none => let (is, e) := w.scopeOf k (deep + 1); some (out is e up)
           | _ => none
-    inner.getD ([.const w.free' .undef], w.free')
+    inner.getD ([.const w.held .undef], w.held)
 
 /-- The instructions that make a function which is made later here: what makes it, and what keeps it in its scope -/
 def With.moved (w : With) (g : Nat) : List Raw := match w.code.all.find? fun r => r.op = "create.func" && r.slot = g with
@@ -794,7 +819,7 @@ def With.isMoved (w : With) (r : Raw) : Bool :=
 /-- What there is before an instruction besides: the functions made there that compiled code has no object of, or that it made before -/
 def With.before (w : With) (code : List Raw) (block i : Nat) : R (List Il.Ins) := do
   let order (g : Nat) : Nat := (w.one.first.idxOf? g).getD w.one.first.length
-  let all := (w.one.unmade.map (·, false)) ++ w.one.later.map (·, true)
+  let all := (if w.real then [] else w.one.unmade.map (·, false)) ++ w.one.later.map (·, true)
   let all := all.mergeSort fun (x, _) (y, _) => order x.1 < order y.1 || (order x.1 = order y.1 && x.1 ≤ y.1)
   return (← all.mapM fun ((g, b, at_), made) => do
     if b ≠ block then return [] else
@@ -804,9 +829,20 @@ def With.before (w : With) (code : List Raw) (block i : Nat) : R (List Il.Ins) :
     let from_ := match is with
       | .envUp _ e _ :: _ => e
       | _ => e
-    let waitsFor (r : Raw) : Bool := r.result = some from_ || r.result = some w.own || (r.op = "create.func" && order r.slot < order g)
+    let waitsFor (r : Raw) : Bool := r.result = some from_ || r.result = some w.given || (r.op = "create.func" && order r.slot < order g)
     let at_ := if w.one.first.contains g then at_ - ((code.take at_).reverse.takeWhile (!waitsFor ·)).length else at_
     return if at_ = i then is ++ w.makes w.held g e else []).flatten
+
+/-- Before which instruction of its first block a function makes the record for those it keeps: when the scopes that are made before any function
+is made or called are there -/
+def With.keepsAt (w : With) : R Nat := do
+  let some b := w.code.blocks.head? | return 0
+  let rec go (i last : Nat) : List Raw → R Nat
+    | [] => return last
+    | r :: rest => do
+      if ["create.func", "coro.start", "call.direct", "func.ref"].contains r.op || !(← w.before b.code 0 i).isEmpty then return last
+      go (i + 1) (if r.op = "env.create" then i + 1 else last) rest
+  go 0 0 b.code
 
 /-- Whether something new is given to nothing before the call of a method. bronze has the look-up of the method and the call in one
 instruction, and makes what the call is given before that; here it is made between the two. Nothing can tell, as nothing has it before. -/
@@ -838,11 +874,11 @@ def early (r : Raw) (rest : List Raw) (code : Code) : R (Option Str) := do
   | [q] => return if q.op = "method.call" && q.args.head? = some d && !(q.args.drop 1).contains d && rest.any (·.args.contains d) then q.key else none
   | _ => return none
 
-def With.block (w : With) (k : Nat) (start : List Il.Ins) (b : RawBlock) : R Il.Block := do
+def With.block (w : With) (k : Nat) (start : List Il.Ins) (keepsAt : Option Nat) (b : RawBlock) : R Il.Block := do
   let rec go (i : Nat) (out : Array Il.Ins) (waiting : List Il.Ins) (found : List (Nat × Nat)) : List Raw → R (Array Il.Ins × Il.Last)
     | [] => .ok (out, .none)
     | r :: rest => do
-      let out := out ++ (← w.before b.code k i).toArray
+      let out := out ++ (if keepsAt = some i then w.keeping else []).toArray ++ (← w.before b.code k i).toArray
       if w.isMoved r then return ← go (i + 1) out waiting found rest
       match ← last w.free r with
       | some (more, l) => match rest with
@@ -888,23 +924,22 @@ def With.block (w : With) (k : Nat) (start : List Il.Ins) (b : RawBlock) : R Il.
 
 /-- A function of the program, and what it was compiled to. Two things are read in either of two ways, which say the same: whether an array
 pattern says that it closes an iterator that threw, and whether an `undefined` that ends a call by a name is one the call was written with. -/
-def Program.pair (p : Program) (i : Nat) (closing exact : Bool := false) : R (Fn × Il.Func) := do
+def Program.pair (p : Program) (i : Nat) (closing exact real : Bool := false) : R (Fn × Il.Func) := do
   let some o := p.ones[i]? | throw "no function"
   let f ← if closing then o.closing.getD o.fn else o.fn
   let c ← o.code
   if c.superTwice then throw "a `super()` that may run after another"
   let n := c.values
-  let kept := (p.kept.getD i []).length
   let module := if o.top then c.all.findSome? fun r => if r.op = "module.env.set" then r.args.head? else none else none
-  let own := if o.top then module.getD (n + 2) else if kept = 0 then n + 1 else n + 2
-  let w : With := { exact, program := p, self := i, one := o, code := c, env := if c.scope then 0 else n, given := n + 1, own, free := n + 3, free' := n + 4, held := n + 5 }
+  let given := module.getD (n + 1)
+  let own := if (p.kept.getD i []).isEmpty then given else n + 2
+  let w : With := { real, exact, program := p, self := i, one := o, code := c, env := if c.scope then 0 else n, given, own, called := n + 6, free := n + 3, free' := n + 4, held := n + 5 }
   let w := { w with second := (c.all.filterMap fun (r : Raw) => if r.op = "global.get" || w.isClass r then r.result else none).toArray }
-  let start : List Il.Ins :=
-    if o.top then (if module.isSome then [] else [.const w.free .undef, .envCreate own w.free kept])
-    else if kept = 0 then [] else [.envCreate own w.given kept]
-  let blocks ← c.blocks.zipIdx.mapM fun (b, k) => w.block k (if k = 0 then start else []) b
+  let start : List Il.Ins := if o.top && module.isNone then [.const w.free .undef, .envCreate given w.free 0] else []
+  let keepsAt ← w.keepsAt
+  let blocks ← c.blocks.zipIdx.mapM fun (b, k) => w.block k (if k = 0 then start else []) (if k = 0 then some keepsAt else none) b
   let params := (List.range c.params).drop (if c.scope then 1 else 0)
-  return (f, ⟨c.this, w.env :: w.given :: params, n + 7 + w.second.size,
+  return (f, ⟨c.this, w.env :: (n + 1) :: params, n + 8 + w.second.size,
     blocks.toArray⟩)
 
 /-- The ways to read it (`closing`, `exact`), those that differ -/

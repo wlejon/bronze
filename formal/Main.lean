@@ -7,16 +7,19 @@ With `--simple`, what bronze compiled is left out, and each function is lowered
 from its source (Simple.lean). `--write <to>` writes that for bronze to read
 (Write.lean), and with `--compiled` the files are what bronze wrote out once it
 had: the compiled code in them is checked, and not what was lowered here.
-`--whole` fails unless every function there is was proved the same.
+`--whole` fails unless every function there is was proved the same. `--literal`
+says of each function that the second checker (Erase.lean) does not accept where
+it stops. `--at-least-literal <n>` fails if both accept fewer.
 -/
 import Js.Search
 import Js.Scopes
 import Js.Rearranged
 import Js.Write
+import Js.Layout
 open Js
 
 inductive Verdict where
-  | same (rules : List String)   -- and by which rules it is read otherwise than an instruction at a time (Rearranged.lean)
+  | same (rules : List String) (closing exact : Bool)   -- by which rules it is read otherwise than an instruction at a time (Rearranged.lean), and how
   | notCovered (why : String) | notShown (why : String)
   | spoiled (tried : Nat) (accepted : List String)
 
@@ -68,7 +71,7 @@ def judged (spoil : Bool) (p : Read.Program) (spec : Std.HashMap Nat Around) (i 
     if p.unknown i f then .notCovered "a name of a scope around it" else
     match Search.shownSame (spec[·]?) f il s with
     | .ok () =>
-      if !spoil then .same (p.rules i closing exact) else
+      if !spoil then .same (p.rules i closing exact) closing exact else
       let ways := (spoilt il).take 40
       .spoiled ways.length (ways.filterMap fun (what, il) => match Search.shownSame (spec[·]?) f il s with
         | .ok () => some what
@@ -89,6 +92,7 @@ def judge (spoil : Bool) (p : Read.Program) (spec : Std.HashMap Nat Around) (i :
 
 structure Judged where
   program : Nat
+  fn : Nat
   name : String
   verdict : Task Verdict
 
@@ -121,10 +125,10 @@ def written (p : Read.Program) : Except String String := do
 
 /-- Every function of a program lowered from its source, and whether the checker accepts that. With `compiled`, it is what bronze wrote out
 again after it read that, and what is known of the scopes around each function is what the lowering made them. -/
-def simply (p : Read.Program) (compiled : Bool) : List (String × Task Verdict) :=
+def simply (p : Read.Program) (compiled : Bool) : List (Nat × String × Task Verdict) :=
   let all := lowered p
   let spec := all.map fun _ v => v.1
-  (p.ones.toList.mergeSort fun a b => a.1 ≤ b.1).map fun (i, o) => (o.name, Task.spawn fun _ => match all[i]? with
+  (p.ones.toList.mergeSort fun a b => a.1 ≤ b.1).map fun (i, o) => (i, o.name, Task.spawn fun _ => match all[i]? with
     | none => .notCovered "in a function that is not lowered"
     | some (_, .error why) => .notCovered why
     | some (s, .ok l) =>
@@ -134,10 +138,27 @@ def simply (p : Read.Program) (compiled : Bool) : List (String × Task Verdict) 
       | .ok code =>
         if code.params.length ≠ l.fn.params.length + (if code.this then 3 else 2) then .notCovered "a compiled function with other parameters" else
         match Search.shownSame (spec[·]?) l.fn code s l.stops with
-        | .ok () => .same []
+        | .ok () => .same [] false false
         | .error why => .notShown why)
 
+/-- The two readings of each function whose compiled code is covered: that in which each function has an object, as it was accepted, and that of
+the code as it is -/
+def readTwice (p : Read.Program) (how : Std.HashMap Nat (Bool × Bool)) : Std.HashMap Nat (Il.Func × Il.Func) := p.ones.fold (init := {}) fun all i _ =>
+  let (closing, exact) := how.getD i (false, false)
+  match p.pair i closing exact, p.pair i closing exact (real := true) with
+  | .ok (_, a), .ok (_, b) => all.insert i (a, b)
+  | _, _ => all
+
+/-- The functions of which it is not shown that the second reading does what the first does (Erase.lean), and what is in them -/
+def notLiteral (p : Read.Program) (how : Std.HashMap Nat (Bool × Bool)) : List (Nat × String) :=
+  let twice := readTwice p how
+  let lay := Erase.layouts p twice
+  (p.ones.toList.mergeSort fun a b => a.1 ≤ b.1).filterMap fun (i, _) => match twice[i]?, lay[i]? with
+    | some (a, b), some l => if Erase.erases (lay[·]?) l a b then none else some (i, Erase.stopsAt (lay[·]?) l a b)
+    | _, _ => some (i, "it is not covered")
+
 def main (args : List String) : IO UInt32 := do
+  let mut literal := false
   let mut files := #[]
   let mut simple := false
   let mut compiled := false
@@ -150,20 +171,24 @@ def main (args : List String) : IO UInt32 := do
   let mut count := 0
   let mut only : Option String := none
   let mut atLeast := 0
+  let mut atLeastLiteral := 0
   let mut rest := args
   repeat
     match rest with
     | [] => break
     | "--all" :: r => all := true; rest := r
     | "--simple" :: r => simple := true; rest := r
+    | "--literal" :: r => literal := true; rest := r
     | "--compiled" :: r => simple := true; compiled := true; rest := r
     | "--whole" :: r => whole := true; rest := r
     | "--write" :: x :: r => to := some x; rest := r
     | "--spoil" :: n :: r => spoil := true; every := n.toNat?.getD 1; rest := r
     | "--fn" :: x :: r => only := some x; rest := r
     | "--at-least" :: n :: r => atLeast := n.toNat?.getD 0; rest := r
+    | "--at-least-literal" :: n :: r => atLeastLiteral := n.toNat?.getD 0; rest := r
     | x :: r => files := files.push x; rest := r
   let mut asked : Array Judged := #[]
+  let mut read : Array Read.Program := #[]   -- those whose compiled code is bronze's own
   let mut seen := 0                          -- how many programs
   let mut broken : Std.HashSet Nat := {}     -- those with a function that is not proved the same
   let mut reasons : Std.HashMap String Nat := {}
@@ -181,10 +206,10 @@ def main (args : List String) : IO UInt32 := do
         | .error why => IO.eprintln s!"{file}: {why}"; return 1
         continue
       if simple then
-        for (name, verdict) in simply p compiled do
+        for (i, name, verdict) in simply p compiled do
           if only.isNone || only = some name then
             count := count + 1
-            asked := asked.push ⟨seen, name, verdict⟩
+            asked := asked.push ⟨seen, i, name, verdict⟩
         seen := seen + 1
         continue
       let spec := Task.spawn fun _ => p.arounds
@@ -193,11 +218,27 @@ def main (args : List String) : IO UInt32 := do
         count := count + 1
         if (only.isNone || only = some o.name) && count % every = 0 then
           let s := spoil
-          asked := asked.push ⟨seen, o.name, Task.spawn fun _ => judge s p spec.get i⟩
+          asked := asked.push ⟨seen, i, o.name, Task.spawn fun _ => judge s p spec.get i⟩
+      read := read.push p
       seen := seen + 1
   if let some x := to then
     IO.FS.writeFile x out
     return 0
+  -- By the second checker, each function read as it was accepted
+  let mut how : Std.HashMap Nat (Std.HashMap Nat (Bool × Bool)) := {}
+  if !spoil then
+    for a in asked do
+      if let .same _ closing exact := a.verdict.get then how := how.insert a.program ((how.getD a.program {}).insert a.fn (closing, exact))
+  let how' := how
+  let second := if spoil then #[] else read.zipIdx.map fun (p, k) => Task.spawn fun _ => notLiteral p (how'.getD k {})
+  let mut refused : Std.HashSet Nat := {}    -- the programs of which it does not accept every function
+  let mut unlike : Std.HashSet (Nat × Nat) := {}
+  for (t, k) in second.zipIdx do
+    for (i, why) in t.get do
+      refused := refused.insert k
+      unlike := unlike.insert (k, i)
+      if literal then IO.println s!"{((read[k]?.bind (·.ones[i]?)).map (·.name)).getD ""}: not shown to run without the objects: {why}"
+  let mut literals := 0
   let mut same := 0
   let mut notCovered := 0
   let mut notShown := 0
@@ -208,8 +249,10 @@ def main (args : List String) : IO UInt32 := do
   let mut byRule : Std.HashMap String (Nat × Nat) := {}
   for a in asked do
     match a.verdict.get with
-    | .same rules =>
+    | .same rules .. =>
       same := same + 1
+      if !simple && !unlike.contains (a.program, a.fn) then literals := literals + 1
+      let rules := if simple || refused.contains a.program then rules else rules.filter fun r => !Read.byName.contains r
       if rules.isEmpty then asIs := asIs + 1 else rearranged := rearranged.insert a.program
       for rule in rules do
         let (n, alone) := byRule.getD rule (0, 0)
@@ -237,9 +280,14 @@ def main (args : List String) : IO UInt32 := do
     IO.println s!"{asIs} of those proved are read an instruction at a time, with {seen - (rearranged.union broken).size} whole programs"
   IO.println s!"{asked.size} functions: {same} proved the same as the source, {notCovered} not covered, {notShown} not shown"
   if only.isNone && !spoil then IO.println s!"{seen} programs: {seen - broken.size} the same as a whole"
+  if only.isNone && !spoil && !simple then
+    IO.println s!"as the code runs, without an object for a function called by its name: {literals} of those functions, {seen - (broken.union refused).size} of those programs"
   if spoil then IO.println s!"of {tried} compiled functions with one thing changed, {passed} are accepted"
   if whole && (seen = 0 || asked.isEmpty || same < count) then return 1
   if same < atLeast then
     IO.println s!"fewer than the {atLeast} there should be"
+    return 1
+  if literals < atLeastLiteral then
+    IO.println s!"fewer than the {atLeastLiteral} there should be by the second checker"
     return 1
   return 0
