@@ -811,8 +811,13 @@ LiveHarvestSnapshot rtIcHarvestSnapshotLive(
         }
         return calleeOf(code);
     };
+    // A shape is looked at once, however many sites met it or one made from it:
+    // where the walk comes to one seen before, its parents were too. (Asking
+    // whether it is eligible and hashing its name each cost as much as it has
+    // keys, on the thread that runs the program.)
+    std::unordered_set<const Shape*> noted;
     auto noteShapeChain = [&](const Shape* sh) {
-        for (const Shape* cur = sh; cur != nullptr; cur = cur->parent) {
+        for (const Shape* cur = sh; cur != nullptr && noted.insert(cur).second; cur = cur->parent) {
             if (!rtShapeCellEligible(cur)) continue;
             const std::string& nm = shapeName(cur);
             if (!nm.empty()) out.shapes.try_emplace(nm, cur);
