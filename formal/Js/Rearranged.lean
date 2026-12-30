@@ -33,6 +33,7 @@ def Program.rules (p : Program) (i : Nat) (closing exact : Bool) : List String :
     ("the key of a method is made one before the function", has "method.def.computed" || has "accessor.def.computed"),
     ("undefined arguments at the end are not passed", !exact && all.any fun r => r.op = "call.direct" && r.args.getLast?.any w.isBlank),
     ("an array of the rest is what is in it", all.any fun r => r.result.any fun d => (w.restOf d).isSome),
+    ("the object of a tagged template is there", has "template.object"),
     ("a function is named by an operation", all.any (·.namesFunctions)),
     ("a generator is given its prototype as it starts", all.any (·.adopts)),
     ("what is only asked its type is `typeof` of a name", all.any fun r => r.op = "global.get" && match all.filter fun q => r.result.any q.args.contains with

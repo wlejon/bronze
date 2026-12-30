@@ -6,6 +6,7 @@ bad-obj: true dispose:ok2
 for-init: iter:0:for-head,iter:1:for-head,dispose:for-head
 for-of-break: body:i0,dispose:i0,body:i1,dispose:i1,iter-return
 for-of-throw: boom body:t0,dispose:t0
+for-of-dead: ReferenceError
 contextual: 16 12
 top-level-end: object
 top-level-disposed

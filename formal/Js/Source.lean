@@ -105,14 +105,6 @@ def mostAtOnce : Nat := 64
 each, once their values are there. -/
 def objectOf (keys : List String) : String := keys.foldl (fun s k => s!"{s} {k.utf8ByteSize}:{k}") "object"
 
-/-- Whether an expression has a `?.` that ends it (13.3.9) -/
-partial def isChain : Sx → Bool
-  | .list (.word "maybe-member" :: _) | .list (.word "maybe-index" :: _) | .list (.word "maybe-call" :: _) | .list (.word "maybe-private" :: _)
-  | .list (.word "maybe-private-kept" :: _) => true
-  | .list [.word "member", o, _] | .list [.word "index", o, _] | .list [.word "call", o, _] | .list [.word "private", o, _]
-  | .list [.word "private-kept", o, _, _] => isChain o
-  | _ => false
-
 def isSpread : Sx → Bool
   | .list [.word "spread", _] => true
   | _ => false
@@ -222,8 +214,28 @@ partial def called (strict : Bool) (undef : Option Nat) (f : Sx) : B (Nat × Nat
     return (f, match p with
       | .prop o _ | .at_ o _ | .hidden o _ | .kept o _ _ => o
       | .above _ this _ => this)
+  -- `(a?.b)?.()` is called on `a` too: what is called and that are handed out of the chain in an array nothing else sees.
+  if let .list [.word "parenthesized", g] := f then
+    if !isChain g then return ← called strict none g
+    let both ← eval (← onChain strict (fun f on_ => return plain "array" [f, on_]) g)
+    return (← host (.get (Str.of "0")) [both], ← host (.get (Str.of "1")) [both])
   let f ← link strict undef f
   return (f, ← eval (.lit .undef))
+
+/-- What a chain in parentheses gives where it is called, and what it is called on, in `use` -/
+partial def onChain (strict : Bool) (use : Expr → Expr → R Expr) : Sx → R Expr
+  | f@(.list (.word "call" :: _)) | f@(.list (.word "maybe-call" :: _)) => do use (← expr strict f) undefined
+  | .list (.word how :: o :: rest) => do
+    let object ← steps do
+      let undef ← eval undefined
+      let o ← link strict (some undef) o
+      if how.startsWith "maybe-" then ends undef o
+      let _ ← eval (.assign "%live" (.lit (.bool true)))
+      return o
+    let last := if how.startsWith "maybe-" then (how.drop 6).toString else how
+    let reads ← expr strict (.list (.word last :: .list [.word "name", .text (Str.of "%on")] :: rest))
+    return calledOnChain object (← use (.cond (.ident "%live") reads undefined) (.ident "%on"))
+  | _ => .error "a call of a chain of another kind"
 
 /-- 13.3.8.1 of arguments with a spread among them, as an array no code of the program's sees -/
 partial def argumentArray (strict : Bool) (args : List Sx) : B Nat := do
@@ -231,6 +243,7 @@ partial def argumentArray (strict : Bool) (args : List Sx) : B Nat := do
   for x in args do
     let _ ← match x with
       | .list [.word "spread", x] => do host (.other "append each") [all, ← eval (← expr strict x)]
+      | .word "none" => do host (.set (Str.of "length") true) [all, ← step (.op (.step true) [← host (.get (Str.of "length")) [all]])]
       | x => do host (.other "append") [all, ← eval (← expr strict x)]
   return all
 
@@ -332,8 +345,10 @@ partial def expr (strict : Bool) : Sx → R Expr
   | .list [.word "cond", c, a, b] => return .cond (← expr strict c) (← expr strict a) (← expr strict b)
   -- What parentheses are around is no link of a chain that goes on after them, but `a` is what `(a?.b)()` is called on.
   | .list [.word "parenthesized", e] => expr strict e
+  | .list [.word "dead", .text x, e] => return .scope [(← named x, false)] (← expr strict e)
   | .list [.word "call", .list [.word "parenthesized", f], .list args] =>
-    if isChain f then .error "a call of a chain in parentheses" else expr strict (.list [.word "call", f, .list args])
+    if !isChain f then expr strict (.list [.word "call", f, .list args]) else
+    onChain strict (fun f on_ => steps do callWith strict (← eval f) (← eval on_) args) f
   | .list [.word "array", .list items] => return plain "array" (← items.mapM (expr strict))
   | .list [.word "array-each", .list items] => steps (argumentArray strict items)
   | .list [.word "array-of", .nat n, .list items] => steps do
@@ -409,6 +424,19 @@ partial def expr (strict : Bool) : Sx → R Expr
     let texts ← (cooked ++ raw).mapM fun s => do eval (← expr strict s)
     let t ← host (.other s!"template {which}") texts
     host .call (f :: on_ :: t :: (← args.mapM fun a => do eval (← expr strict a)))
+  -- Of a compiled function: the object is made before the tag is looked at, which nothing can tell, and `which` is the place of it.
+  | .list [.word "tagged-made", f, .nat which, .list cooked, .list raw, .list args] => steps do
+    let texts ← (cooked ++ raw).mapM fun
+      | .list [.word "string", .text s] => pure (some s)
+      | .word "undefined" => pure none
+      | _ => throw "a template's text that is none"
+    let t ← host (.other (templateName which texts)) []
+    let (f, on_) ← called strict none f
+    host .call (f :: on_ :: t :: (← args.mapM fun a => do eval (← expr strict a)))
+  | .list [.word "print-each", .list args] => return .opr (.un .void) [other "print each" [← steps (argumentArray strict args)]]
+  | .list [.word "printerr-each", .list args] => return .opr (.un .void) [other "print error each" [← steps (argumentArray strict args)]]
+  -- A function that uses the name it has in itself (15.2.5)
+  | .list [.word "function", .nat i, .text x] => return holding (← named x) (.func i) (.ident (← named x))
   | .list [.word "print", .list args] => return .opr (.un .void) [.opr (.host (.other "print")) (← args.mapM (expr strict))]
   | .list [.word "printerr", .list args] => return .opr (.un .void) [.opr (.host (.other "print error")) (← args.mapM (expr strict))]
   | e@(.list (.word "maybe-member" :: _)) | e@(.list (.word "maybe-index" :: _)) | e@(.list (.word "maybe-call" :: _))
@@ -446,6 +474,12 @@ partial def expr (strict : Bool) : Sx → R Expr
     let of ← eval (← expr strict of)
     host (.other "own keys to visit") [← eval (← expr strict e), of]
   | .list [.word "define-on", key, v] => return other "define" [.ident sloppyThis, ← expr strict key, ← expr strict v]
+  | .list [.word "define-on-named", key, v] => steps do
+    let this ← eval (.ident sloppyThis)
+    let key ← eval (← expr strict key)
+    let v ← eval (← expr strict v)
+    let _ ← host (.plain "name") [v, key, ← eval (.lit (text ""))]
+    host (.other "define") [this, key, v]
   | .list [.word "private-on", .text x, v] => return other "private add" [.ident sloppyThis, .ident (← named x), ← expr strict v]
   | .list [.word "super-made", .text home, .list args, .list its] => do
     let home := Expr.ident (← named home)
@@ -805,6 +839,7 @@ partial def stmt (strict : Bool) (labels : List String) : Sx → R (List Stmt)
   | .list [.word "let-pattern", p, e] => return (← bound p).map (.declare · false) ++ [.expr (← declared .new p e)]
   | .list [.word "const-pattern", p, e] => return (← bound p).map (.declare · true) ++ [.expr (← declared .new p e)]
   | .list [.word "var-pattern", p, e] => return (← bound p).map (.var · none) ++ [.expr (← declared .assigned p e)]
+  | .list [.word "using", .word how, .text x, e] => return [.const (← named x) (resource (how = "async") (← expr strict e))]
   | .list [.word "block", body] => return [.block (← stmts strict body)]
   | .list [.word "if", c, a, b] => return [.ite (← expr strict c) (← stmts strict a) (← stmts strict b)]
   | .list [.word "while", c, body] => return [.while (← expr strict c) (← stmts strict body)]
@@ -942,13 +977,21 @@ partial def stmt (strict : Bool) (labels : List String) : Sx → R (List Stmt)
       | .list [test, body] => return (← optional strict test, ← stmts strict body)
       | _ => .error "a case of another kind"
     return [.switch (← expr strict e) cases]
+  | .list [.word "switch-declares", functions, e, .list cases] => do
+    let [.switch e cases] ← stmt strict labels (.list [.word "switch", e, .list cases]) | throw "a `switch` of another kind"
+    return switching e (← stmts strict functions) cases
   | .list (.word k :: _) => .error s!"a statement `{k}`"
   | _ => .error "a statement of another kind"
 where
   declared (into : Into) (p e : Sx) : R Expr := return holding "%from" (← expr strict e) (← pattern strict into 0 "%from" p)
 
 partial def stmts (strict : Bool) : Sx → R (List Stmt)
-  | .list body => return (← body.mapM (stmt strict [])).flatten
+  | .list body => do
+    let all (part : List Sx) : R (List Stmt) := return (← part.mapM (stmt strict [])).flatten
+    let isMark : Sx → Bool | .list [.word "disposes", _] => true | _ => false
+    match body.dropWhile (!isMark ·) with
+    | .list [_, .word how] :: rest => return (← all (body.takeWhile (!isMark ·))) ++ disposing how (← all rest)
+    | _ => all body
   | _ => .error "a list of statements that is none"
 end
 

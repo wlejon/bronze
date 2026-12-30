@@ -437,6 +437,7 @@ StmtPtr cloneStmtNode(const Stmt& stmt, CloneOrigins* origins) {
         res->isAwait = fo->isAwait;
         res->isUsing = fo->isUsing;
         res->isAwaitUsing = fo->isAwaitUsing;
+        res->deadName = fo->deadName;
         if (fo->iterable) res->iterable = cloneExpr(*fo->iterable, origins);
         for (const auto& s : fo->body) res->body.push_back(cloneStmt(*s, origins));
         return res;

@@ -143,4 +143,30 @@ SourceFacts factsOf(const ast::Module& source) {
     return f;
 }
 
+bool constructorHides(const std::vector<ast::ClassMethod>& elements, bool extends) {
+    std::unordered_set<std::string> bound;
+    const auto add = [&](const std::vector<std::string>& names) { bound.insert(names.begin(), names.end()); };
+    for (const ast::ClassMethod& m : elements) {
+        if (!m.isConstructor) continue;
+        // `super()` may be in any scope of it; one that extends nothing makes them before all else, in its outermost.
+        if (extends) {
+            bound = js_il_detail::boundIn(*m.fn);
+            continue;
+        }
+        for (const ast::Param& p : m.fn->params) {
+            bound.insert(p.name);
+            if (p.pattern) add(ast::patternBoundNames(*p.pattern));
+        }
+        add(ast::getScopeDeclarations(m.fn->body));
+        add(ast::getHoistedVarDeclarations(m.fn->body));
+    }
+    for (const ast::ClassMethod& m : elements) {
+        if (!m.isField || m.isStatic || !m.init) continue;
+        for (const std::string& n : ast::getReferencedNames(*m.init)) {
+            if (bound.contains(n)) return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace bronze::check::js_compare

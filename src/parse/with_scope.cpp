@@ -98,6 +98,8 @@ public:
             e = select(objects, 0, name, span, [&](ExprPtr reference) -> ExprPtr {
                 // A binding is not deleted, unless eval code made it.
                 if (op == ast::UnaryOp::Delete && isOfFrame(reference.get())) return boolean(false, span);
+                const bool steps = op == ast::UnaryOp::PreInc || op == ast::UnaryOp::PreDec || op == ast::UnaryOp::PostInc || op == ast::UnaryOp::PostDec;
+                if (strict_ && steps && nodeAs<ast::MemberAccess*>(reference.get())) return stepped(std::move(reference), op, name, span);
                 auto u = node<ast::Unary>(span);
                 u->op = op;
                 u->operand = std::move(reference);
@@ -295,7 +297,17 @@ private:
     }
 
     ExprPtr read(const Objects& objects, const std::string& name, Span span) {
-        return select(objects, 0, name, span, [](ExprPtr reference) { return reference; });
+        return select(objects, 0, name, span, [&](ExprPtr reference) {
+            if (auto* m = nodeAs<ast::MemberAccess*>(reference.get())) m->object = kept(std::move(m->object), name, span);
+            return reference;
+        });
+    }
+
+    // The object, which strict code has a ReferenceError for if its property
+    // went while it was asked for, or a value worked out (9.1.1.2.5, 9.1.1.2.6).
+    ExprPtr kept(ExprPtr object, const std::string& name, Span span) {
+        if (!strict_) return object;
+        return call(ident("__bronze_with_kept", span), span, std::move(object), text(name, span));
     }
 
     // The object that has the name, or undefined.
@@ -321,14 +333,17 @@ private:
         // around the store keeps both in the order they are written in, a
         // `yield` or `await` in the value included.
         const bool compound = op != ast::BinaryOp::Assign;
-        const auto stored = [&]() -> ExprPtr {
-            if (!compound) return ident(kValue, span);
+        // Strict code asks for the property again once the value is there.
+        const bool ahead = compound && strict_;
+        const auto stored = [&](bool worksOut) -> ExprPtr {
+            if (!worksOut) return ident(kValue, span);
             return binary(ast::compoundAssignBase(op), ident(kOld, span), ident(kValue, span), span);
         };
         ExprPtr found = binary(ast::BinaryOp::StrictNe, ident(kRef, span), node<ast::UndefinedLit>(span), span);
         ExprPtr toObject =
-            binary(ast::BinaryOp::Assign, member(ident(kRef, span), name, span), stored(), span);
-        ExprPtr toBinding = binary(ast::BinaryOp::Assign, ident(name, span), stored(), span);
+            binary(ast::BinaryOp::Assign, member(kept(ident(kRef, span), name, span), name, span),
+                   stored(compound && !ahead), span);
+        ExprPtr toBinding = binary(ast::BinaryOp::Assign, ident(name, span), stored(compound && !ahead), span);
         auto returned = node<ast::ReturnStmt>(span);
         returned->value = choose(std::move(found), std::move(toObject), std::move(toBinding), span);
 
@@ -339,6 +354,11 @@ private:
         put->params.push_back(parameter(kRef, span));
         if (compound) put->params.push_back(parameter(kOld, span));
         put->params.push_back(parameter(kValue, span));
+        if (ahead) {
+            auto works = node<ast::ExprStmt>(span);
+            works->expr = binary(ast::BinaryOp::Assign, ident(kValue, span), stored(true), span);
+            put->body.push_back(std::move(works));
+        }
         put->body.push_back(std::move(returned));
 
         if (compound) {
@@ -346,6 +366,32 @@ private:
                         std::move(value));
         }
         return call(std::move(put), span, find(objects, name, span), named(name, std::move(value)));
+    }
+
+    // `++o.x` and the like in strict code, `reference` being `o.x`:
+    // ((ref, value, old) => { old = ++value; <ref kept>.x = value; return old; })(o, <o kept>.x)
+    ExprPtr stepped(ExprPtr reference, ast::UnaryOp op, const std::string& name, Span span) {
+        auto& property = static_cast<ast::MemberAccess&>(*reference);
+        ExprPtr object = ident(static_cast<const ast::Ident&>(*property.object).name, span);
+        property.object = kept(std::move(property.object), name, span);
+
+        auto step = node<ast::Unary>(span);
+        step->op = op;
+        step->operand = ident(kValue, span);
+        auto put = node<ast::FunctionExpr>(span);
+        put->isArrow = true;
+        put->kind = ast::FunctionKind::Arrow;
+        put->strict = true;
+        for (const char* p : {kRef, kValue, kOld}) put->params.push_back(parameter(p, span));
+        const auto run = [&](ExprPtr to, ExprPtr value) {
+            auto s = node<ast::ExprStmt>(span);
+            s->expr = binary(ast::BinaryOp::Assign, std::move(to), std::move(value), span);
+            put->body.push_back(std::move(s));
+        };
+        run(ident(kOld, span), std::move(step));
+        run(member(kept(ident(kRef, span), name, span), name, span), ident(kValue, span));
+        put->body.push_back(returning(ident(kOld, span), span));
+        return call(std::move(put), span, std::move(object), std::move(reference));
     }
 
     static ast::Param parameter(const char* name, Span span) {

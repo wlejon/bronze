@@ -575,6 +575,9 @@ std::optional<Lowerer::Value> Lowerer::lowerLoopSubject(const Loop& loop, const 
             if (used.contains(name)) dead.push_back(name);
         }
     }
+    if constexpr (requires { loop.deadName; }) {
+        if (!loop.deadName.empty()) dead.push_back(loop.deadName);
+    }
     if (dead.empty()) return evaluate();
     enterScope({}, ilFn, {}, dead);
     auto value = evaluate();

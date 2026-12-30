@@ -133,6 +133,16 @@ function makeRes(log, name, throwErr) {
     }
 }
 
+// The name a `for`-`of` head declares is in its dead zone where the iterable is.
+{
+    let x = { [Symbol.dispose]() {} };
+    try {
+        for (using x of [x]) console.log("for-of-dead: ran");
+    } catch (e) {
+        console.log("for-of-dead:", e.name);
+    }
+}
+
 // 7. Contextual `using` remains a valid identifier everywhere else.
 {
     function using(v) { return v + 1; }

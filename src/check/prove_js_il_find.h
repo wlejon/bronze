@@ -46,5 +46,7 @@ struct InnerBindings {
     bool mentionsEval = false;
 };
 InnerBindings innerBindings(const ast::Module& mod);
+/// Every name that a function, or anything in it, binds.
+std::unordered_set<std::string> boundIn(const ast::FunctionExpr& fn);
 
 }  // namespace bronze::check::js_il_detail

@@ -132,4 +132,104 @@ def delegated (async : Bool) : List Stmt :=
       [.ite (other "is a return" [name "e"]) [set "how" (.lit (text "return")), set "got" (other "value of return" [name "e"])]
         [set "how" (.lit (text "throw")), set "got" (name "e")]]]]
 
+/-- Whether an expression, as it is written out, has a `?.` that ends it (13.3.9) -/
+partial def isChain : Sx → Bool
+  | .list (.word "maybe-member" :: _) | .list (.word "maybe-index" :: _) | .list (.word "maybe-call" :: _) | .list (.word "maybe-private" :: _)
+  | .list (.word "maybe-private-kept" :: _) => true
+  | .list [.word "member", o, _] | .list [.word "index", o, _] | .list [.word "call", o, _] | .list [.word "private", o, _]
+  | .list [.word "private-kept", o, _, _] => isChain o
+  | _ => false
+
+/-- `call`, of the last link of a chain in parentheses on `%on`, what is before it. `object` sets `%live` if the chain comes to that. -/
+def calledOnChain (object call : Expr) : Expr :=
+  .scope [("%live", false), ("%on", true)] (inTurn [.init "%live" (.lit (.bool false)), .init "%on" object, call])
+
+/-- What a list declares, for a scope around it, and the list with a value given to each where it was declared -/
+def declaredAhead (body : List Stmt) : List Stmt × List Stmt :=
+  (body.filterMap fun
+    | .let x _ => some (Stmt.declare x false)
+    | .const x _ => some (.declare x true)
+    | .declare x constant => some (.declare x constant)
+    | _ => none,
+  body.filterMap fun
+    | .let x e => some (Stmt.expr (.init x (e.getD undefined)))
+    | .const x e => some (.expr (.init x e))
+    | .declare .. => none
+    | s => some s)
+
+/-- 14.12.4 of a `switch` with functions declared in it, which are made (`functions`) before a case is looked for -/
+def switching (e : Expr) (functions : List Stmt) (cases : List (Option Expr × List Stmt)) : List Stmt :=
+  let ahead := cases.map fun (test, body) => (test, declaredAhead body)
+  let (names, makes) := declaredAhead functions
+  [.block [.const "%switched" e,
+    .block (names ++ ahead.flatMap (fun (_, names, _) => names) ++ makes ++ [.switch (.ident "%switched") (ahead.map fun (test, _, runs) => (test, runs))])]]
+
+/-- The texts of a tagged template, cooked and raw, each as `u` or `s` and its code units, in the name of the operation that gives its object -/
+def templateName (which : Nat) (texts : List (Option Str)) : String :=
+  s!"template {which}" ++ String.join (texts.map fun
+    | none => " u"
+    | some s => " s" ++ ".".intercalate (s.toList.map fun u => toString u.toNat))
+
+def templateNamed (name : String) : Option (Nat × List (Option Str)) := do
+  let "template" :: which :: texts := name.splitOn " " | none
+  let texts ← texts.mapM fun t => match t.toList with
+    | ['u'] => some none
+    | 's' :: [] => some (some #[])
+    | 's' :: rest => do
+      let units ← ((String.ofList rest).splitOn ".").mapM (·.toNat?)
+      return some (units.map (·.toUInt16)).toArray
+    | _ => none
+  return (← which.toNat?, texts)
+
+/-! ## `using` (14.3.1, 9.5) -/
+
+/-- 9.5.8 DisposeResources where something is awaited, of the resources in `%disposed`: `thrown` is whether `%error` was. -/
+def disposesAsync (thrown : Bool) : List Stmt :=
+  let name (x : String) : Expr := .ident x
+  let set (x : String) (e : Expr) : Stmt := .expr (.assign x e)
+  let bool (b : Bool) : Expr := .lit (.bool b)
+  let isHow (how : String) : Expr := .opr (.bin .seq) [getOf "0" (name "%one"), .lit (text how)]
+  let wait (e : Expr) : Stmt := .expr (other "await" [e])
+  let one : Expr := other "dispose one" [name "%one"]
+  let toWait : Expr := .logic .and (name "%needs") (.opr (.un .not) [name "%waited"])
+  [.let "%failed" (some (bool thrown)), .let "%reason" (if thrown then some (name "%error") else none),
+   .let "%needs" (some (bool false)), .let "%waited" (some (bool false)),
+   .while (bool true) [
+    .const "%one" (other "dispose take" [name "%disposed"]),
+    .ite (.opr .isUndef [name "%one"]) [.brk none] [],
+    .ite (.logic .and (isHow "sync") toWait) [wait undefined, set "%needs" (bool false)] [],
+    .ite (isHow "none") [set "%needs" (bool true)] [
+      .tryCatch [.ite (isHow "fallback")
+          -- What it throws is a promise's that is rejected, and awaited as any other.
+          [.tryCatch [.expr one] (some "%first") [set "%waited" (bool true), wait undefined, .throw (name "%first")],
+            set "%waited" (bool true), wait undefined]
+          [.const "%result" one, .ite (isHow "async") [set "%waited" (bool true), wait (name "%result")] []]]
+        (some "%caught") [
+          set "%reason" (.cond (name "%failed") (other "suppressing" [name "%caught", name "%reason"]) (name "%caught")),
+          set "%failed" (bool true)]]],
+   .ite toWait [wait undefined] [],
+   .ite (name "%failed") [.throw (name "%reason")] []]
+
+/-- `body`, which declares by `using`, and then what that says is disposed of, however it ends. `how` is `sync`, `async`, or `async-made` in a
+compiled function, whose runtime does it all and gives a promise if there is something to await. -/
+def disposing (how : String) (body : List Stmt) : List Stmt :=
+  let scope := Expr.ident "%disposed"
+  let closes (thrown : Bool) : List Stmt :=
+    let given := scope :: if thrown then [.ident "%error"] else []
+    let after := if thrown then " after a throw" else ""
+    if how = "sync" then [.expr (other ("dispose" ++ after) given)]
+    else if how = "async" then [.block (disposesAsync thrown)]
+    else [.expr (holding "%disposal" (other ("dispose async" ++ after) given)
+      (.cond (.opr .nullish [.ident "%disposal"]) undefined (awaited (.ident "%disposal"))))]
+  -- What it declares is of the scope around all of it, as the functions declared there are.
+  let (declares, runs) := declaredAhead body
+  let left (b : Bool) : Expr := .lit (.bool b)
+  declares ++ [.const "%disposed" (other "dispose open" []), .let "%undisposed" (some (left true)),
+    .tryFinally [.tryCatch runs (some "%error") (.expr (.assign "%undisposed" (left false)) :: closes true ++ [.throw (.ident "%error")])]
+      [.ite (.ident "%undisposed") (closes false) []]]
+
+/-- The value of a name declared by `using`, which is one more to dispose of before the name has it -/
+def resource (async : Bool) (e : Expr) : Expr :=
+  holding "%resource" e (.seq (other (if async then "dispose add async" else "dispose add") [.ident "%disposed", .ident "%resource"]) (.ident "%resource"))
+
 end Js.Read

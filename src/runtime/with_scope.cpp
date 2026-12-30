@@ -7,6 +7,7 @@
 #include "runtime/gc.h"
 #include "runtime/proxy.h"
 #include "runtime/rt_builtins.h"
+#include "runtime/rt_convert.h"
 #include "runtime/rt_roots.h"
 #include "runtime/symbol.h"
 #include "runtime/value.h"
@@ -48,6 +49,14 @@ uint64_t withFind(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     return Value::fromUndefined().rawBits();
 }
 
+uint64_t withKept(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
+    RootedArgs args(argc, argv);
+    if (!bronze_has_property(args[1].rawBits(), args[0].rawBits())) {
+        return rtThrowReferenceError(rtUtf8Chars(args[1].asString<StringHeader>()) + " is not defined").rawBits();
+    }
+    return args[0].rawBits();
+}
+
 uint64_t withBind(uint64_t, uint64_t, uint32_t argc, const uint64_t* argv) {
     RootedArgs args(argc, argv);
     if (args[0].isUndefined() || !rtIsCallableValue(args[1])) return args[1].rawBits();
@@ -61,6 +70,7 @@ Value rtWithIntrinsic(const std::string& name) {
     if (name == "__bronze_with_object") return rtNativeFunction(withObject, 1, "__bronze_with_object", 1);
     if (name == "__bronze_with_has") return rtNativeFunction(withHas, 2, "__bronze_with_has", 2);
     if (name == "__bronze_with_find") return rtNativeFunction(withFind, 0, "__bronze_with_find", 2);
+    if (name == "__bronze_with_kept") return rtNativeFunction(withKept, 2, "__bronze_with_kept", 2);
     if (name == "__bronze_with_bind") return rtNativeFunction(withBind, 2, "__bronze_with_bind", 2);
     return Value::fromUndefined();
 }

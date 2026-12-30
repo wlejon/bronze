@@ -4,6 +4,7 @@
 
 #include "parse/parser.h"
 #include "ast/mutate.h"
+#include "ast/queries.h"
 
 namespace bronze {
 
@@ -294,6 +295,7 @@ StmtPtr Parser::parseFor() {
                 usingDecl->isConst = true;
                 usingDecl->isUsing = head.isUsing;
                 usingDecl->isAwaitUsing = head.isAwaitUsing;
+                if (ast::getReferencedNames(*stmt->iterable).contains(stmt->name)) stmt->deadName = stmt->name;
                 usingDecl->name = std::move(stmt->name);
                 usingDecl->init = std::move(initId);
                 auto innerBlock = std::make_unique<BlockStmt>();

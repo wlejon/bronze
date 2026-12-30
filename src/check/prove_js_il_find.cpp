@@ -195,4 +195,10 @@ InnerBindings innerBindings(const ast::Module& mod) {
     return std::move(v.out);
 }
 
+std::unordered_set<std::string> boundIn(const ast::FunctionExpr& fn) {
+    BindingVisitor v;
+    v.visit(fn);
+    return std::move(v.out.names);
+}
+
 }  // namespace bronze::check::js_il_detail

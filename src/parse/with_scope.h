@@ -14,6 +14,9 @@
 //                      __bronze_with_find("x", withobj.0), v)
 //     x(a)     ->  __bronze_with_bind(__bronze_with_find("x", withobj.0), <x>)(a)
 //
+// Strict code reads and writes `__bronze_with_kept(withobj.0, "x").x`, which
+// throws if the property went after it was found.
+//
 // A name bound inside the statement, and all code outside one, stays as it was
 // written.
 //

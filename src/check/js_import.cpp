@@ -121,6 +121,11 @@ public:
         for (uint32_t i = 0; i < module.keyConstants.size(); ++i) keys_.emplace(module.keyConstants[i], i);
         for (uint32_t i = 0; i < module.functions.size(); ++i) {
             if (module.functions[i].isExternal) externals_.emplace(module.functions[i].name, i);
+            for (const il::Block& b : module.functions[i].blocks) {
+                for (const il::Instruction& in : b.instructions) {
+                    if (in.op == il::Op::TemplateCached) templates_.emplace(in.immI32, in.span);
+                }
+            }
         }
     }
 
@@ -261,6 +266,7 @@ private:
             i.calleeIndex = std::exchange(i.envIndex, 0);
             if (i.calleeIndex >= module_.functions.size()) throw NotRead{"no function " + std::to_string(i.calleeIndex)};
         }
+        if (const auto at = templates_.find(i.immI32); i.op == il::Op::TemplateObject && at != templates_.end()) i.span = at->second;
         i.icIndex = module_.icSiteCount++;
         return i;
     }
@@ -269,6 +275,7 @@ private:
     std::unordered_map<std::string, uint32_t> keys_, externals_;
     std::unordered_map<il::ValueId, il::Type> types_;  // of the function that is read
     std::set<uint32_t> lowered_;
+    std::unordered_map<int32_t, Span> templates_;  // where each tagged template is written, by its number
     Span span_;
 };
 

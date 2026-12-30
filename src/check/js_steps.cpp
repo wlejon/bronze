@@ -201,7 +201,6 @@ private:
         } else if (dynamic_cast<const ast::FunctionDecl*>(&stmt) || dynamic_cast<const ast::DebuggerStmt*>(&stmt)) {
             // Made when its scope was entered.
         } else if (const auto* b = dynamic_cast<const ast::BlockStmt*>(&stmt)) {
-            if (b->isWith) throw Unsupported{"`with`"};
             labeled(labels, [&] { block(b->stmts); });
         } else if (const auto* i = dynamic_cast<const ast::IfStmt*>(&stmt)) {
             labeled(labels, [&] {

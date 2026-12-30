@@ -32,4 +32,8 @@ struct SourceFacts {
 
 SourceFacts factsOf(const ast::Module& source);
 
+// Whether the value of a field uses a name that the constructor may bind around where fields are made, which is not the one that is meant.
+bool constructorHides(const std::vector<ast::ClassMethod>& elements, bool extends);
+inline constexpr const char* kHides = "a field with a name in it that the constructor has too";
+
 }  // namespace bronze::check::js_compare

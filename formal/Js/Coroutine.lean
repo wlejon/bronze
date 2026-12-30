@@ -12,13 +12,6 @@ import Js.Builtins
 import Js.Source
 namespace Js
 
-/-- What `m` gives or throws -/
-def attempt {α : Type} (m : H α) : H (Except Value α) := fun s => match m s with
-  | some (.ok a, s) => some (.ok (.ok a), s)
-  | some (.thr e, s) => some (.ok (.error e), s)
-  | none => none
-
-def throwValue {α : Type} (v : Value) : H α := fun s => some (.thr v, s)
 def errorOf (k : ErrorKind) (message : String) : H Value := fun s =>
   let (e, s) := newError k message s
   some (.ok e, s)
@@ -185,7 +178,7 @@ def performWaiting (name : String) (args : List Value) : H Value := do
   | "close after a throw", [it, v] =>
     if (← returned v).isSome then iteratorClose c it else quietly (iteratorClose c it)
     return .undef
-  | name, args => performHost c (.other name) args
+  | name, args => performDisposal c name args
 
 def hostOf : Host (State World) := { conversions c with perform := fun op args => match op with
   | .other name => performWaiting c name args

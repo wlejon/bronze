@@ -6,6 +6,7 @@ that `Read.lean` says it is.
 Nothing here needs to be right. What bronze makes of this is written out by it
 again, as what it compiles itself is, and is read and checked as that is.
 -/
+import Js.Forms
 import Js.Simple
 namespace Js.Write
 
@@ -126,6 +127,7 @@ def simple : String → Option (String × String × Int)
   | "copy properties" => some ("object.spread", "void", 0) | "set prototype" => some ("object.proto", "void", 0)
   | "append" => some ("array.append", "void", 0) | "append each" => some ("array.spread", "void", 0)
   | "print" => some ("print", "void", 0) | "print error" => some ("print.err", "void", 0)
+  | "print each" => some ("print.spread", "void", 0) | "print error each" => some ("print.spread.err", "void", 0)
   | "delete" => some ("elem.delete", "bool", 0) | "delete strict" => some ("elem.delete", "bool", 1)
   | "define" => some ("elem.set", "void", 2)
   | "suspend start" => some ("coro.suspend", "dynamic", 0) | "suspend yield" => some ("coro.suspend", "dynamic", 1)
@@ -134,6 +136,9 @@ def simple : String → Option (String × String × Int)
   | "delegate to iterator" => some ("iter.delegate", "dynamic", 0)
   | "async iterate" => some ("async_iter.open", "dynamic", 0) | "async iterator next" => some ("async_iter.next", "dynamic", 0)
   | "async iterator close quietly" => some ("async_iter.close", "dynamic", 1) | "async iterator close" => some ("async_iter.close", "dynamic", 0)
+  | "dispose open" => some ("dispose.open", "dynamic", 0)
+  | "dispose add" => some ("dispose.add", "void", 0) | "dispose add async" => some ("dispose.add", "void", 1)
+  | "dispose after a throw" => some ("dispose.sync", "void", 1) | "dispose async after a throw" => some ("dispose.async", "dynamic", 1)
   | _ => none
 
 /-- A call of one of the runtime's -/
@@ -168,6 +173,14 @@ def other (this : Option Nat) (name : String) (args : List Nat) : M (Option Nat)
     if type = "void" then does op args { integer }; return none
     else if type = "dynamic" then return some (← gives type op args { integer })
     else return some (← boxes type op args { integer })
+  if let some (which, texts) := Read.templateNamed name then
+    let array (texts : List (Option Str)) : M Nat := do
+      let a ← gives "dynamic" "create.array" [] { integer := texts.length }
+      for (t, i) in texts.zipIdx do
+        does "prop.set" [a, ← constant (t.elim .undef .str)] { key := some (Str.of (toString i)), integer := 3 }
+      return a
+    let cooked ← array (texts.take (texts.length / 2))
+    return some (← gives "dynamic" "template.object" [cooked, ← array (texts.drop (texts.length / 2))] { integer := which })
   match name, args with
   | "is without removals since", [a] => return some (← boxes "bool" "forin.same" [← bare "f64" a])
   | "array of length", [n] => return some (← gives "dynamic" "create.array" [] { integer := ← known.count n })
@@ -176,6 +189,8 @@ def other (this : Option Nat) (name : String) (args : List Nat) : M (Option Nat)
   | "check iterator result", [a] => do
     let how ← boxes "i32" "const.i32" [] { integer := 3 }
     return some (← gives "dynamic" "iter.delegate" [← undefined, how, a])
+  | "dispose", [scope] => does "dispose.sync" [scope, ← undefined]; return none
+  | "dispose async", [scope] => return some (← gives "dynamic" "dispose.async" [scope, ← undefined])
   | "super call", f :: args => do
     let some this := this | throw "a call of a super constructor without `this`"
     return some (← gives "dynamic" "call.super" (f :: this :: args))
@@ -301,7 +316,9 @@ def operation (extends_ : Nat → Bool) (this : Option Nat) (d : Nat) (o : Op) (
   | .host .thisOf, _ => helper "bronze_sloppy_this" args
   | .host .call, _ => return some (← gives "dynamic" "call.dynamic" args)
   | .host .new, _ => return some (← gives "dynamic" "new" args)
-  | .host (.global x), _ => return some (← gives "dynamic" "name.resolve" [] { key := some (Str.of x) })
+  -- The compiler's own functions are no properties of the global object.
+  | .host (.global x), _ =>
+    return some (← gives "dynamic" (if x.startsWith "__bronze_" then "global.get" else "name.resolve") [] { key := some (Str.of x) })
   | .host (.typeofGlobal x), _ => return some (← gives "dynamic" "name.resolve" [] { key := some (Str.of x), integer := 1 })
   | .host (.setGlobal x strict), [v] => do
     let name ← constant (.str (Str.of x))

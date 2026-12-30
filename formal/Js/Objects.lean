@@ -164,21 +164,25 @@ def asyncFromSync := 25
 def generatorFunction := 26
 def asyncGeneratorFunction := 27
 def asyncFunction := 28
-def count := 29
+def suppressedError := 29
+def count := 30
 end Id
 
 /-! The well-known Symbols (6.1.5.1), by their places -/
 namespace Sym
 def names := #["Symbol.iterator", "Symbol.hasInstance", "Symbol.toPrimitive", "Symbol.toStringTag", "Symbol.unscopables",
   "Symbol.isConcatSpreadable", "Symbol.species", "Symbol.asyncIterator", "Symbol.match", "Symbol.matchAll", "Symbol.replace",
-  "Symbol.search", "Symbol.split"]
+  "Symbol.search", "Symbol.split", "Symbol.dispose", "Symbol.asyncDispose"]
 def iterator := 0
 def hasInstance := 1
 def toPrimitive := 2
 def toStringTag := 3
+def unscopables := 4
 def isConcatSpreadable := 5
 def species := 6
 def asyncIterator := 7
+def dispose := 13
+def asyncDispose := 14
 end Sym
 
 def fromWorld {α : Type} (f : World → α) : H α := fun s => some (.ok (f s.world), s)
@@ -336,7 +340,7 @@ def notHere : Std.HashSet String := Std.HashSet.ofList [
   "ArrayBuffer", "SharedArrayBuffer", "DataView", "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array",
   "Uint32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "AggregateError", "Iterator", "Intl",
   "eval", "parseFloat", "decodeURI", "decodeURIComponent", "encodeURI", "encodeURIComponent", "escape", "unescape", "$262", "Function",
-  "SuppressedError", "DisposableStack", "AsyncDisposableStack", "setTimeout", "finally", "allSettled", "any", "race", "try", "withResolvers",
+  "DisposableStack", "AsyncDisposableStack", "setTimeout", "finally", "allSettled", "any", "race", "try", "withResolvers",
   "fromEntries", "groupBy", "hasOwn", "of", "from", "fromAsync", "raw", "fromCodePoint", "for", "keyFor",
   "every", "some", "filter", "reduce", "reduceRight", "sort", "splice", "unshift", "shift", "reverse", "fill", "find", "findIndex", "findLast",
   "findLastIndex", "includes", "lastIndexOf", "flat", "flatMap", "copyWithin", "entries", "keys", "at", "with", "toSorted", "toReversed", "toSpliced",

@@ -16,7 +16,10 @@ namespace bronze::runtime {
 //                                      o[Symbol.unscopables].x is true
 //   __bronze_with_find("x", o1, o2)    the first of them that has it, or
 //                                      undefined
-//   __bronze_with_bind(o, f)           f with `this` bound to o; f itself when
+//   __bronze_with_kept(o, "x")         o, which strict code asks for the
+//                                      property again: a ReferenceError if
+//                                      it went since it was found
+//   __bronze_with_bind(o, f)          f with `this` bound to o; f itself when
 //                                      o is undefined or f is no function
 Value rtWithIntrinsic(const std::string& name);
 

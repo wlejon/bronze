@@ -47,9 +47,9 @@ Several independent checks look at different steps. [docs/verification.md](docs/
 | `bronze prove-equiv` | two versions of a function do the same |
 | `bronze check` | finds `null` dereferences, division by zero, reads out of bounds and sources of nondeterminism |
 
-`formal/` holds a definition of the core of JavaScript in Lean, written from ECMA-262, with objects, promises and generators. It can be run: of 35,538 runs of test262's language tests 31,795 pass, 1 fails, and the rest use something it does not cover, such as `eval` and `import()`.
+`formal/` holds a definition of the core of JavaScript in Lean, written from ECMA-262, with objects, promises and generators. It can be run: of 35,538 runs of test262's language tests 32,215 pass, 1 fails, and the rest use something it does not cover, such as `eval` and `import()`.
 
-On that definition stands a checker, with a proof that when it accepts every function of a program, the source and the IL come to the same results, whatever they are called with and whatever the objects they use do. Of the 17,677 functions of the test programs it accepts 16,923, and of the 1,367 programs 1,029 whole. For the others nothing is claimed either way. `bronze build --proved <checker>` builds a program only if every function is accepted; what bronze lowered is tried first, and then a plain lowering written in Lean, which is accepted for 1,306 of those programs. The checker does not cover the step from IL to machine code, and it trusts the code that writes out the source and IL for it and the rules by which it reads them.
+On that definition stands a checker, with a proof that when it accepts every function of a program, the source and the IL come to the same results, whatever they are called with and whatever the objects they use do. Of the 17,692 functions of the test programs it accepts 16,990, and of the 1,368 programs 1,040 whole. For the others nothing is claimed either way. `bronze build --proved <checker>` builds a program only if every function is accepted; what bronze lowered is tried first, and then a plain lowering written in Lean, which is accepted for 1,334 of those programs. The checker does not cover the step from IL to machine code, and it trusts the code that writes out the source and IL for it and the rules by which it reads them.
 
 ## Status & Testing
 

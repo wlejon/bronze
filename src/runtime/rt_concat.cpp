@@ -487,6 +487,8 @@ uint64_t bronze_concat_end(uint64_t vBits) {
 // collected while its site can still be reached — rather than a leak.
 uint64_t bronze_template_object(uint64_t cookedBits, uint64_t rawBits, uint64_t* cell) {
     recordHelperCall("bronze_template_object");
+    // Code that did not look first is given the one there is.
+    if (cell && Value(*cell).isObject()) return *cell;
     Rooted<Value> cooked{Value(cookedBits)};
     Rooted<Value> raw{Value(rawBits)};
     if (raw.get().isObject()) {

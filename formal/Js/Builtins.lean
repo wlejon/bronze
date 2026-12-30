@@ -3,7 +3,7 @@ The built-in functions and objects that test262's harness and its tests of the
 language use: a part of ECMA-262 19 - 23. One that is not here is known by its name
 (`notHere` in Objects.lean), and a program that looks for it is not judged.
 -/
-import Js.Objects
+import Js.Disposal
 namespace Js
 
 def int (i : Int) : Value := .num (Num.ofInt i)
@@ -460,6 +460,33 @@ def primitiveNative (name : String) (this : Value) (args : List Value) (newTarge
 def errorNames : List (String × Nat) := [("Error", Id.error), ("TypeError", Id.typeError), ("ReferenceError", Id.referenceError),
   ("RangeError", Id.rangeError), ("SyntaxError", Id.syntaxError), ("EvalError", Id.evalError), ("URIError", Id.uriError)]
 
+/-- 9.1.1.2.1 HasBinding, of the object of a `with` -/
+def hasBinding (o : Value) (k : PropKey) : H Bool := do
+  if !(← hasProp (idOf o) k) then return false
+  let hidden ← getV c o (.sym Sym.unscopables)
+  if hidden.isObj then return !toBoolean (← getV c hidden k) else return true
+
+/-- What the names in a `with` ask of its object, which bronze's parser has calls of in their place (src/parse/with_scope.h) -/
+def withNative (name : String) (args : List Value) : H Value := do
+  let a := args.getD 0 .undef
+  let b := args.getD 1 .undef
+  match name with
+  | "__bronze_with_object" =>                                      -- 14.11.2
+    if isNullish a then raise .type "Cannot convert undefined or null to object"
+    toObject a
+  | "__bronze_with_has" => return .bool (← hasBinding c a (← toPropKey c b))
+  | "__bronze_with_find" =>
+    for o in args.drop 1 do if ← hasBinding c o (← toPropKey c a) then return o
+    return .undef
+  | "__bronze_with_kept" =>                                        -- 9.1.1.2.5, 9.1.1.2.6
+    if !(← hasProp (idOf a) (← toPropKey c b)) then
+      raise .reference ((match b with | .str s => s.shown | _ => "") ++ " is not defined")
+    return a
+  | "__bronze_with_bind" =>                                   -- 9.1.1.2.10
+    if a == .undef || !b.isCallable then return b
+    allocate { kind := .bound b a [], proto := (← objectAt (idOf b)).proto }
+  | name => unknown name
+
 def otherNative (name : String) (this : Value) (args : List Value) (newTarget : Option Value) : H Value := do
   let a := args.getD 0 .undef
   let h := conversions c
@@ -478,6 +505,13 @@ def otherNative (name : String) (this : Value) (args : List Value) (newTarget : 
     return o
   let floats (f : Float → Float) : H Value := return .num (Num.ofFloat (f (← toNumber h a).toFloat))
   match name with
+  | "SuppressedError" =>
+    let p ← match newTarget with
+      | some t => getV c t (key "prototype")
+      | none => pure .undef
+    let message := args.getD 2 .undef
+    let message ← if message == .undef then pure none else some <$> toStr h message
+    newSuppressed (if p.isObj then p else .obj Id.suppressedError false) a (args.getD 1 .undef) message
   | "Error.prototype.toString" =>
     if !this.isObj then raise .type "Error.prototype.toString requires that 'this' be an Object"
     let part (k : String) (otherwise : String) : H Str := do
@@ -528,6 +562,7 @@ def native (name : String) (this : Value) (args : List Value) (newTarget : Optio
   else if name.startsWith "Array" || name.startsWith "get Array" || name.startsWith "%" then arrayNative c name this args newTarget
   else if ["Boolean", "Number", "BigInt", "String", "Symbol", "get Symbol"].any (name.startsWith ·) && name != "Number.isNaN" && name != "Number.isFinite"
     then primitiveNative c name this args newTarget
+  else if name.startsWith "__bronze_with" then withNative c name args
   else otherNative c name this args newTarget
 
 end
@@ -553,7 +588,9 @@ def methods : List (String × Nat × List (String × Nat)) := [
   ("%AsyncGeneratorPrototype%.", Id.asyncGenerator, [("next", 1), ("return", 1), ("throw", 1)]),
   ("%AsyncFromSyncIteratorPrototype%.", Id.asyncFromSync, [("next", 1), ("return", 1), ("throw", 1)]),
   -- `print` is the host's, as test262 has it.
-  ("", Id.global, [("isNaN", 1), ("isFinite", 1), ("parseInt", 2), ("print", 1)])]
+  ("", Id.global, [("isNaN", 1), ("isFinite", 1), ("parseInt", 2), ("print", 1)]),
+  ("", Id.global, [("__bronze_with_object", 1), ("__bronze_with_has", 2), ("__bronze_with_find", 2), ("__bronze_with_bind", 2),
+    ("__bronze_with_kept", 2)])]
 
 /-- The constructors: the name, the `length`, the prototype's place, and the functions that are properties of it -/
 def constructors : List (String × Nat × Nat × List (String × Nat)) := [
@@ -568,7 +605,8 @@ def constructors : List (String × Nat × Nat × List (String × Nat)) := [
   ("Boolean", 1, Id.boolean, []),
   ("Symbol", 0, Id.symbol, []),
   ("BigInt", 1, Id.bigint, []),
-  ("Promise", 1, Id.promise, [("all", 1), ("reject", 1), ("resolve", 1)])] ++ errorNames.map fun (name, proto) => (name, 1, proto, [])
+  ("Promise", 1, Id.promise, [("all", 1), ("reject", 1), ("resolve", 1)])] ++
+  errorNames.map (fun (name, proto) => (name, 1, proto, [])) ++ [("SuppressedError", 3, Id.suppressedError, [])]
 
 namespace Realm
 
@@ -602,7 +640,7 @@ def make : World := Id.run do
     object .ordinary, object .ordinary, object .ordinary, error, error, error, error, error, error, object .ordinary,
     { described { kind := .native "%ThrowTypeError%" false, proto := .obj Id.function true } "" 0 with extensible := false },
     object .ordinary, ofKind Id.iterator, ofKind Id.iterator, object .ordinary, ofKind Id.iterator, object .ordinary, ofKind Id.asyncIterator,
-    ofKind Id.asyncIterator, ofKind Id.function, ofKind Id.function, ofKind Id.function] }
+    ofKind Id.asyncIterator, ofKind Id.function, ofKind Id.function, ofKind Id.function, error] }
   -- 10.2.4.1
   for k in ["length", "name"] do
     w := put w Id.throwTypeError fun o => match o.props[key k]? with
@@ -611,7 +649,7 @@ def make : World := Id.run do
   for (pre, holder, all) in methods do
     for (name, length) in all do w := method w holder (key name) (pre ++ name) name length
   for (name, length, proto, statics) in constructors do
-    let up := if proto > Id.error && proto ≤ Id.uriError then
+    let up := if proto > Id.error && proto ≤ Id.uriError || proto = Id.suppressedError then
         match (w.objects.getD Id.global default).props[key "Error"]? with
         | some (_, ⟨.data (.obj e _) _, _, _⟩) => e
         | _ => Id.function
@@ -631,7 +669,7 @@ def make : World := Id.run do
       let (g, w') := function w s!"get {name}[Symbol.species]" "get [Symbol.species]" 0
       w := put w' (idOf f) (·.put (.sym Sym.species) ⟨.accessor g .undef, false, true⟩)
     if name == "Promise" then w := { w with promise := f }
-  for (name, proto) in errorNames do
+  for (name, proto) in errorNames ++ [("SuppressedError", Id.suppressedError)] do
     w := put w proto fun o => (o.hidden (key "name") (text name)).hidden (key "message") (text "")
   -- Those that are no plain methods
   w := put w Id.array fun o => match o.props[key "values"]? with

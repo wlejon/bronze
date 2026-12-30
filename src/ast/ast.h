@@ -757,6 +757,9 @@ struct ForOfStmt final : Stmt {
     bool isAwait = false;
     bool isUsing = false;
     bool isAwaitUsing = false;
+    // Of `for (using x of e)`, whose `x` the parser declares in the body: `x`,
+    // if `e` has it, where it is in its dead zone. Else empty.
+    std::string deadName;
     ExprPtr iterable;
     std::vector<StmtPtr> body;
     void accept(Visitor& v) const override;

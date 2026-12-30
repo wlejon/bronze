@@ -350,6 +350,27 @@ def With.restOf (w : With) (a : Nat) : Option (List Nat) :=
     else if r.op = "array.literal" then some r.args else if r.op = "create.array" && r.integer = 0 then some [] else none
   | _, _ => none
 
+/-- Whether it is an array of the texts of a tagged template -/
+def With.isOfTemplate (w : With) (a : Nat) : Bool := w.code.all.any fun q => q.op = "template.object" && q.args.contains a
+
+/-- The operation that gives the object which `template.object` makes: its place and its texts. The two arrays have one each time after the
+other, and are for nothing else. -/
+def With.templateOf (w : With) (r : Raw) : R String := do
+  let texts (a : Nat) : R (List (Option Str)) := do
+    let [made] := w.code.all.filter (·.result = some a) | throw "a template's array that is not made here"
+    let users := w.code.all.filter (·.args.contains a)
+    let sets := users.filter (·.op = "prop.set")
+    if made.op ≠ "create.array" || made.integer ≠ sets.length || users.length ≠ sets.length + 1 then throw "a template's array of another kind"
+    sets.zipIdx.mapM fun (q, i) => do
+      let [o, v] := q.args | throw "a template's text of another kind"
+      if o ≠ a || q.key ≠ some (Str.of (toString i)) then throw "a template's texts in another order"
+      match w.code.all.filter (·.result = some v) with
+      | [c] => if c.op = "const.undefined" then return none else if c.op = "box" && c.boxed = "str" && c.args.isEmpty then return c.key else throw "a template's text of another kind"
+      | _ => throw "a template's text of another kind"
+  match r.args with
+  | [cooked, raw] => return templateName r.integer.toNat ((← texts cooked) ++ (← texts raw))
+  | _ => throw "a template of another kind"
+
 /-- A record so many out from a value of the code, as one so many out from the value nearest to it that no `env.create` there makes -/
 def Code.outward (c : Code) : Nat → Nat → Nat → Nat × Nat
   | 0, e, up => (e, up)
@@ -460,7 +481,9 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
   | "to.numeric" => one .toNumeric
   | "numeric.step" => if r.integer = 1 then one (.step true) else if r.integer = -1 then one (.step false) else no
   | "to.string" => one .toStr
-  | "is.nullish" => one .nullish
+  | "is.nullish" =>
+    if w.code.all.any fun q => q.op = "template.cached" && q.result.any r.args.contains then return [.const d (.bool false)]
+    one .nullish
   | "concat.end" => match r.args with
     | [a] => return [.move d a]
     | _ => no
@@ -480,7 +503,7 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
     | [o, k] => return [.op d .toKey (if w.code.all.any fun q => q.isNew && q.result = some o then [k] else [o, k])]
     | _ => no
   | "prop.set" => match r.args with
-    | [o, v] => match mode with
+    | [o, v] => if w.isOfTemplate o then return [] else match mode with
       | 0 => return [.op free (.host (.set (← text) false)) [o, v]]
       | 1 => return [.op free (.host (.set (← text) true)) [o, v]]
       | 2 | 3 => return [.const free (.str (← text)), .op free (.host (.other "define")) [o, free, v]]
@@ -507,7 +530,7 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
   | "object.literal" => plain (← key)
   | "create.object" => plain "object"
   | "array.literal" => if (w.restOf d).isSome then return [] else plain "array"
-  | "create.array" => if (w.restOf d).isSome then return [] else if r.integer = 0 then plain "array" else
+  | "create.array" => if (w.restOf d).isSome || w.isOfTemplate d then return [] else if r.integer = 0 then plain "array" else
     return [.const free (.num (Num.ofInt r.integer)), .op d (.host (.other "array of length")) [free]]
   | "method.def" => define "class method"
   | "accessor.def" => match r.args with
@@ -650,6 +673,16 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
     return [.op d (.host (.global (← key))) []]
   | "print" => other "print"
   | "print.err" => other "print error"
+  | "print.spread" => other "print each"
+  | "print.spread.err" => other "print error each"
+  -- One operation gives the object of a tagged template, the same one each time (13.2.8.4), which knows its texts. bronze asks for it, and
+  -- makes it of two arrays if it is not there yet; or it makes them each time, and is given the one that there is.
+  | "template.cached" => match w.code.all.find? fun q => q.op = "template.object" && q.integer = r.integer with
+    | some q => return [.op d (.host (.other (← w.templateOf q))) []]
+    | none => no
+  | "template.object" =>
+    if w.code.all.any fun q => q.op = "template.cached" && q.integer = r.integer then return [.const d .undef]
+    return [.op d (.host (.other (← w.templateOf r))) []]
   | "env.create" => match r.args with
     | [p] =>
       -- The module's record has the functions of the top level besides.
@@ -693,6 +726,11 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
     | _ => no
   | "async_iter.open" => other "async iterate"
   | "async_iter.next" => other "async iterator next"
+  -- `using`. What there was no throw before is given undefined for it, which it does not look at.
+  | "dispose.open" => other "dispose open"
+  | "dispose.add" => other (if r.integer ≠ 0 then "dispose add async" else "dispose add")
+  | "dispose.sync" => if r.integer ≠ 0 then other "dispose after a throw" else return [.op d (.host (.other "dispose")) (r.args.take 1)]
+  | "dispose.async" => if r.integer ≠ 0 then other "dispose async after a throw" else return [.op d (.host (.other "dispose async")) (r.args.take 1)]
   | "async_iter.close" => other (if r.integer ≠ 0 then "async iterator close quietly" else "async iterator close")
   | "func.ref" => w.function d r.slot
   -- A call of a function of the program by its name, which is given the scope that function was made in.
