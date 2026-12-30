@@ -4,9 +4,11 @@
 [![Nightly](https://github.com/wlejon/bronze/actions/workflows/nightly.yml/badge.svg)](https://github.com/wlejon/bronze/releases/tag/nightly)
 [![CodeQL](https://github.com/wlejon/bronze/actions/workflows/codeql.yml/badge.svg)](https://github.com/wlejon/bronze/actions/workflows/codeql.yml)
 
-An ahead-of-time JavaScript compiler and in-memory JIT built on [brass](https://github.com/wlejon/brass). Part of the [bro ecosystem](https://github.com/wlejon/bro/blob/main/docs/ecosystem.md).
+A JavaScript, TypeScript and WebAssembly engine that compiles ahead of time to native programs, or runs code at once in memory. It is written in C++20 on [brass](https://github.com/wlejon/brass), which makes its machine code and collects its garbage. It is the JavaScript of [bro](https://github.com/wlejon/bro), and part of the [bro ecosystem](https://github.com/wlejon/bro/blob/main/docs/ecosystem.md).
 
-`bronze` follows `import`s from your entry file and emits native machine code with no linker or external toolchain required. The test suite compiles unmodified `three.js` r160 and `pixi.js` v8 from source.
+`bronze` follows `import`s from your entry file and needs no linker or other toolchain. The test suite compiles unmodified `three.js` r160 and `pixi.js` v8 from source.
+
+What sets it apart is that it can check its own output: a function's intermediate code (IL) is compared with what ECMA-262 says of its source, by a checker proved correct in Lean. See [Verification](#verification).
 
 ## Quick start
 
@@ -31,14 +33,35 @@ bronze eval "2 + 2"          # evaluate an expression on the fly
 - **`import()`:** `bronze run` resolves and evaluates the module when the call runs, so a path worked out by the program works, and an import that fails is a rejected promise. A module has one instance however it is imported, and what it threw is thrown to every importer. One waiting at a top-level `await` holds up the modules that import it and no others; where a CommonJS file with a `require` is among them, they run one after another. A built program holds what its `import()`s with a fixed path or pattern can name, and runs its modules one after another. A rejection that nothing handles is reported, and the program exits 1.
 - **Source maps:** a script's `sourceMappingURL`, inline or beside the file, is read when an error's stack or a profile first names a position in it.
 - **Debugger:** `bronze debug` serves the Debug Adapter Protocol for an editor (`editors/vscode-bronze` for VS Code), or prints what a program holds where it is told to stop. Breakpoints with conditions, logs and tables of what a line saw; stepping; stacks that go on through waiting `async` functions; variables read, set and evaluated in any frame; stops on exceptions and on writes to a property. Hosts use `src/embed/embed_debug.h`. Only code compiled while a debugger is attached has checks in it; everything else runs as it always does.
-- **WebAssembly (`src/wasm`):** the `WebAssembly` namespace in every realm, compiled to native code by Brass, with shared memories, exceptions, tail calls, SIMD, memory64 and `wasm:js-string` builtins; `import { f } from "./file.wasm"` works as well.
-- **Static verification & equivalence proving (`src/check`):** `bronze check` finds null/div-by-zero/bounds/determinism hazards, and `bronze prove-equiv` formally compares function pairs over Brass's `BVSolver`. See [docs/verification.md](docs/verification.md).
+- **WebAssembly (`src/wasm`):** the `WebAssembly` namespace in every realm, compiled to native code by Brass, with shared memories, garbage-collected types, exceptions, tail calls, SIMD, memory64 and `wasm:js-string` builtins; `import { f } from "./file.wasm"` works as well. `bronze run` runs WASI programs, which reach only the folders given with `--dir`.
+
+## Verification
+
+Several independent checks look at different steps. [docs/verification.md](docs/verification.md) says what each covers and takes for granted.
+
+| Command | What it shows |
+|---|---|
+| `bronze check-source` | each function's IL does what ECMA-262 has its source do, by a checker in C++ |
+| [`formal/`](formal/README.md) | the same, by a checker proved correct in Lean 4 |
+| `bronze verify-lowering` | the IL's optimizer passes and its lowering to Brass's MIR keep a function's meaning, with certificates |
+| `bronze prove-equiv` | two versions of a function do the same |
+| `bronze check` | finds `null` dereferences, division by zero, reads out of bounds and sources of nondeterminism |
+
+`formal/` holds a definition of the core of JavaScript in Lean, written from ECMA-262, with objects, promises and generators. It can be run: of 35,538 runs of test262's language tests 31,782 pass, 1 fails, and the rest use something it does not cover, such as `eval` and `import()`.
+
+On that definition stands a checker, with a proof that when it accepts every function of a program, the source and the IL come to the same results, whatever they are called with and whatever the objects they use do. Of the 17,677 functions of the test programs it accepts 16,836, and of the 1,367 programs 1,019 whole. For the others nothing is claimed either way. The checker does not cover the step from IL to machine code, and it trusts the code that writes out the source and IL for it and the rules by which it reads them.
 
 ## Status & Testing
 
-Bronze passes **1,200+ ECMA-262 differential oracle cases** (0 blocked) across `run`, `aot`, `profile`, `switch`, and `adversarial` modes, plus `three.js` r160 and `pixi.js` v8. Unsupported language features fail cleanly at compile time naming the feature.
+- **[tests/oracle](tests/oracle):** over 1,350 programs with their expected output, run in memory (`run`), built (`aot`), built with feedback from an earlier run (`profile`), and with feedback made wrong on purpose (`adversarial`), plus `three.js` and `pixi.js`. Its runner is itself compiled by `bronze build`.
+- **[tests/test262](tests/test262/run.js):** runs ECMAScript's conformance suite through `bronze run`.
+- **Performance:** the target is that a program built with feedback beats Node.js on the same program. A regression is treated as a bug.
 
-The performance target is concrete: harvest-guided AOT output beats Node.js on the same program, and regressions are treated as bugs. Correctness is verified by [tests/oracle/run.js](tests/oracle/run.js) (compiled to `bronze-oracle` by `bronze build` itself); compiled objects embed an ABI fingerprint checked at launch.
+Where it differs from other engines:
+
+- The built-in objects are read-only. The compiler can then call them directly, and compartments can share them. A program can add properties to them, but not replace or delete what is there: in strict code that throws a TypeError, in sloppy code it does nothing.
+- Of `Intl` there are `DateTimeFormat`, `NumberFormat`, `Collator`, `Segmenter` and `getCanonicalLocales`. There are no `Temporal`, no `ShadowRealm` and none of Node's own modules, but for `node:test` and `node:assert` in tests.
+- A language feature that is not supported is an error when the program is compiled, which names it.
 
 ## CLI
 
@@ -56,6 +79,8 @@ bronze heap  <entry.js> [args]            run it and report what is left on its 
 bronze check <entry.js> [--deterministic] static & bitvector hazard checks
 bronze check <entry.js> --fix             correct in the files what has one correction
 bronze check --against-tiers <entry.js>   compare interpreted, optimized and built runs
+bronze check-source <files or folders>    compare each function's IL with ECMA-262
+bronze verify-lowering <entry.js>         check optimizer passes and the lowering to MIR
 bronze prove-equiv <a.js> <b.js> --fn <f> prove equivalence of function pairs
 bronze synth-tests <entry.js>             synthesize branch-covering test inputs
 bronze optimize / bronze audit            bitvector rewrite & package/diff property audit
@@ -63,6 +88,9 @@ bronze inspect / bronze tfb-inspect       inspect compiled modules & feedback pr
 bronze merge-feedback <out.tfb> <in...>   merge .tfb harvest files
 bronze types <entry.js>                   show inferred types
 bronze il    <entry.js>                   dump typed IL
+bronze run   [--dir <folder>] <file.wasm> run a WASI program
+bronze wat2wasm / bronze wasm2wat         WebAssembly text to binary and back
+bronze wast  <files or folders>           run WebAssembly specification scripts
 bronze lex / bronze parse / bronze version
 ```
 
@@ -140,7 +168,8 @@ Or via `pkg-config`: `cc main.c $(PKG_CONFIG_PATH=/usr/local/lib/pkgconfig pkg-c
 
 | Doc | Contents |
 |---|---|
-| [docs/verification.md](docs/verification.md) | `bronze check` hazard/determinism checks and full `bronze prove-equiv` semantics |
+| [docs/verification.md](docs/verification.md) | What each check covers and takes for granted |
+| [formal/README.md](formal/README.md) | JavaScript in Lean: the definition, the checker, what is proved and what is trusted |
 | [docs/embedding.md](docs/embedding.md) | C11 / C++20 embedding API, host AOT modules, threading, CMake & `pkg-config` |
 | [examples/](examples) | Runnable standalone examples (`c_eval`, `c_host_functions`, `cpp_embed`) |
 
