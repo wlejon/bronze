@@ -509,11 +509,14 @@ BRONZE_EMBED_API bool rejectionReported();
 // necessary before drainMicrotasks(), which is a no-op on an empty queue.
 BRONZE_EMBED_API bool microtasksPending();
 
-// Calls `fn(data)` once, on this thread, at the end of the next
-// drainMicrotasks(): for a host that gathers what a script changes, call by
-// call, and acts on it once when the script and its promise jobs are done.
-// Allocates nothing on the bronze heap, so a native may ask with raw Values in
-// hand.
+// Calls `fn(data)` once, on the calling stack (the host stack, or a
+// compartment fiber's own stack), at the end of the next microtask checkpoint:
+// the next drainMicrotasks() on the host, or the end of the fiber's current
+// job before it goes Idle (dropped if the compartment is terminated first).
+// Duplicate (fn, data) pairs already queued on the same stack are coalesced.
+// For a host that gathers what a script changes, call by call, and acts on it
+// once when the script and its promise jobs are done. Allocates nothing on the
+// bronze heap, so a native may ask with raw Values in hand.
 BRONZE_EMBED_API void atCheckpoint(void (*fn)(void*), void* data);
 
 // 9.13 ClearKeptObjects on its own, for a host at a point where no

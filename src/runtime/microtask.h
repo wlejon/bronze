@@ -43,6 +43,12 @@ double rtNextWebTimerMs();
 // empty (bar re-reporting nothing).
 void rtDrainMicrotasks();
 
+// Post-microtask checkpoint callbacks (embed.h atCheckpoint): per-stack like
+// the queue above so a compartment fiber drains its own before returning.
+void rtAtCheckpoint(void (*fn)(void*), void* data);
+void rtRunCheckpointCalls();
+bool rtCheckpointsPending() noexcept;
+
 // The rejection registry. Parking the same promise twice and unparking one
 // that was never parked are both no-ops, so the callers (promise.cpp's settle
 // and subscribe paths) do not have to coordinate.

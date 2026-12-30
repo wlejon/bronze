@@ -415,6 +415,69 @@ TEST_CASE("atCheckpoint: one call after the next drain, and one it asks for itse
     CHECK(calls == 11);
 }
 
+TEST_CASE("atCheckpoint: per-stack inside a compartment fiber") {
+    ensureInitialized();
+    namespace ev = bronze::embed;
+    ev::Realm* realm = ev::createRealm();
+    ev::CompartmentOptions opts;
+    opts.sliceMs = 0.5;
+    opts.name = "ckpt-test";
+    ev::Compartment* comp = ev::createCompartment(realm, opts);
+    struct State {
+        int calls = 0;
+        bool onFiber = false;
+        bool stop = false;
+        ev::Compartment* comp = nullptr;
+    } st;
+    st.comp = comp;
+    {
+        ev::RealmScope scope(realm);
+        auto cb = [](void* p) {
+            auto* s = static_cast<State*>(p);
+            ++s->calls;
+            s->onFiber = (ev::runningCompartment() == s->comp);
+        };
+        ev::registerGlobal("__should_stop", ev::makeFunction([&st](bronze::Value, std::span<const bronze::Value>) -> bronze::Value {
+            return bronze::Value::fromBool(st.stop);
+        }));
+        ev::registerGlobal("__queue_ckpt", ev::makeFunction([&st, cb](bronze::Value, std::span<const bronze::Value>) -> bronze::Value {
+            // Queue the same (fn, data) twice to verify per-stack dedup.
+            ev::atCheckpoint(cb, &st);
+            ev::atCheckpoint(cb, &st);
+            return ev::undefined();
+        }));
+        const auto compiled = bronze::eval::evalScript(
+            "globalThis.__spin = function() { __queue_ckpt(); __queue_ckpt(); while (!__should_stop()) {} };");
+        REQUIRE_FALSE(compiled.thrown);
+        ev::Persistent spinFn(ev::globalValue("__spin").value);
+        REQUIRE(ev::isFunction(spinFn.get()));
+
+        ev::CompartmentStatus status = ev::runInCompartment(comp, [&] {
+            const auto r = ev::call(spinFn.get(), ev::undefined(), {});
+            CHECK_FALSE(r.thrown);
+        });
+        REQUIRE(status.state == ev::CompartmentState::Yielded);
+        CHECK(st.calls == 0);
+        CHECK_FALSE(ev::microtasksPending());
+
+        int hostCalls = 0;
+        ev::atCheckpoint([](void* p) { ++*static_cast<int*>(p); }, &hostCalls);
+        ev::drainMicrotasks();
+        CHECK(hostCalls == 1);
+        CHECK(st.calls == 0);
+
+        st.stop = true;
+        for (int tries = 0; tries < 200 && status.state == ev::CompartmentState::Yielded; ++tries) {
+            status = ev::resumeCompartment(comp);
+        }
+        CHECK(status.state == ev::CompartmentState::Idle);
+        CHECK(st.calls == 1);
+        CHECK(st.onFiber);
+    }
+    ev::destroyCompartment(comp);
+    ev::destroyRealm(realm);
+}
+
 TEST_CASE("Options: a key the function does not take, and one it does not declare, are named") {
     ensureInitialized();
     namespace ev = bronze::embed;

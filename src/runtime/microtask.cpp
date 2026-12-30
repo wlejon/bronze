@@ -48,13 +48,21 @@ thread_local std::deque<Job> g_queue;
 // almost always empty or one deep.
 thread_local std::vector<Value> g_parked;
 
-// Both are per STACK (stack_locals.h): a compartment's fiber has a queue of
-// its own, which its entries drain before they return (compartment.cpp), so
+struct CheckpointCall {
+    void (*fn)(void*);
+    void* data;
+};
+thread_local std::vector<CheckpointCall> g_checkpoints;
+
+// All three are per STACK (stack_locals.h): a compartment's fiber has queues
+// of its own, which its entries drain before they return (compartment.cpp), so
 // one compartment's jobs never run inside another's turn or the host's.
 std::deque<Job>& queueRef() { return g_queue; }
 std::vector<Value>& parkedRef() { return g_parked; }
+std::vector<CheckpointCall>& checkpointRef() { return g_checkpoints; }
 const int g_queueLocal = registerStackLocalBox<std::deque<Job>, &queueRef>();
 const int g_parkedLocal = registerStackLocalBox<std::vector<Value>, &parkedRef>();
+[[maybe_unused]] const int g_checkpointLocal = registerStackLocalBox<std::vector<CheckpointCall>, &checkpointRef>();
 
 // The embedder's report sink (rtSetRejectionHook); null = stderr.
 thread_local RejectionHook g_rejectionHook = nullptr;
@@ -290,5 +298,22 @@ void rtNotifyRejectionHandled(Value promise) {
 
 size_t rtMicrotaskQueueLength() { return g_queue.size(); }
 size_t rtParkedRejectionCount() { return g_parked.size(); }
+
+void rtAtCheckpoint(void (*fn)(void*), void* data) {
+    for (const CheckpointCall& c : g_checkpoints) {
+        if (c.fn == fn && c.data == data) return;
+    }
+    g_checkpoints.push_back({fn, data});
+}
+
+// Those asked for by these calls wait for the next checkpoint.
+void rtRunCheckpointCalls() {
+    if (g_checkpoints.empty()) return;
+    std::vector<CheckpointCall> calls;
+    calls.swap(g_checkpoints);
+    for (const CheckpointCall& c : calls) c.fn(c.data);
+}
+
+bool rtCheckpointsPending() noexcept { return !g_checkpoints.empty(); }
 
 }  // namespace bronze::runtime

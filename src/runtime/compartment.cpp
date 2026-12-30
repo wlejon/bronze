@@ -189,6 +189,14 @@ void fiberMain(void* arg) {
                     // The job's microtask checkpoint, on this stack's queue.
                     rtDrainMicrotasks();
                 }
+                // Post-microtask checkpoint calls queued by this fiber's job,
+                // run on this fiber's stack and looped with microtasks to
+                // quiescence before the job finishes its turn.
+                while (rtCheckpointsPending()) {
+                    rtRunCheckpointCalls();
+                    ShadowStackFrame frame;
+                    rtDrainMicrotasks();
+                }
                 rtExitRealm();
             } catch (const brass::runtime::TerminationException&) {
                 // Its frames are gone; so is the realm entry they made (the
