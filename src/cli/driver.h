@@ -27,6 +27,8 @@ struct BuildExtraOptions {
     // A file with what formal/ lowered the program's functions to, which is
     // compiled in place of bronze's own lowering (lower_checked.h).
     std::string loweredPath;
+    // A change to what the program was lowered to (check/plant.h), or `none`.
+    std::string planted;
     // formal/'s checker, which is to accept every function (lower_proved.h).
     std::string checkerPath;
     modules::CompileSettings settings;

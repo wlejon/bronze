@@ -62,6 +62,7 @@ bronze_add_module(check
         js_state.cpp
         js_steps.cpp
         js_terms.cpp
+        plant.cpp
         prove_js_il_ast_calls.cpp
         prove_js_il_ast_exec.cpp
         prove_js_il_equiv.cpp
@@ -102,6 +103,7 @@ bronze_add_module(check
         il_verifier_tests.cpp
         js_il_and_audit_tests.cpp
         js_compare_tests.cpp
+        plant_tests.cpp
         js_il_nested_tests.cpp
         limb_proof_tests.cpp
         opt_diff_tests.cpp

@@ -133,6 +133,8 @@ struct State {
     // It goes on past the loop's head it is at.
     bool sourcePasses = false;
     bool compiledPasses = false;
+    // How many heads of a loop in a row only one of the two came to.
+    uint32_t alone = 0;
 };
 
 // A function object made on the way: the compiled function, the record it

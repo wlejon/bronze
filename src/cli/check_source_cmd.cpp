@@ -3,6 +3,7 @@
 #include "check/js_compare.h"
 #include "check/js_export.h"
 #include "check/js_import.h"
+#include "cli/check_planted.h"
 #include "cli/driver_helpers.h"
 #include "cli/lower_checked.h"
 #include "modules/modules.h"
@@ -35,12 +36,6 @@ struct Checked {
     std::string written;  // the functions, if they are to be written out
 };
 
-// What a host that runs the programs has for them
-struct Host {
-    std::vector<std::string> globals;
-    std::vector<modules::ModuleRoot> roots;
-};
-
 // `simple`: what formal/ lowered the program's functions to, that they are to be instead.
 Checked checkOne(const std::string& path, bool write, const std::optional<std::string>& simple, const Host& host) {
     SourceSet sources;
@@ -52,19 +47,6 @@ Checked checkOne(const std::string& path, bool write, const std::optional<std::s
     if (!lowered.il) return {std::nullopt, simple ? path + ": " + diags.render(sources) : diags.render(sources), {}};
     if (write) return {check::JsProgramCheck{}, {}, check::exportFunctions(*lowered.source, *lowered.il)};
     return {check::compareWithSource(*lowered.source, *lowered.il), {}, {}};
-}
-
-// `work` for each number under `count`, on a few threads.
-void atOnce(size_t count, const std::function<void(size_t)>& work) {
-    std::atomic<size_t> next{0};
-    const auto some = [&] {
-        for (size_t i; (i = next++) < count;) work(i);
-    };
-    std::vector<std::thread> others;
-    const size_t threads = std::min<size_t>({count, 8, std::max(1u, std::thread::hardware_concurrency() / 4)});
-    for (size_t t = 1; t < threads; ++t) others.emplace_back(some);
-    some();
-    for (std::thread& t : others) t.join();
 }
 
 // Each file as a classic script, as it is and in strict mode.
@@ -91,11 +73,24 @@ int writeScripts(const std::vector<std::string>& paths, const std::string& to) {
 
 }  // namespace
 
+void atOnce(size_t count, const std::function<void(size_t)>& work) {
+    std::atomic<size_t> next{0};
+    const auto some = [&] {
+        for (size_t i; (i = next++) < count;) work(i);
+    };
+    std::vector<std::thread> others;
+    const size_t threads = std::min<size_t>({count, 8, std::max(1u, std::thread::hardware_concurrency() / 4)});
+    for (size_t t = 1; t < threads; ++t) others.emplace_back(some);
+    some();
+    for (std::thread& t : others) t.join();
+}
+
 int dispatchCheckSourceArgs(int argc, char** argv) {
     std::vector<std::string> paths;
     std::string only, to, simple;
     bool all = false, folder = false, scripts = false;
-    size_t atLeast = 0;
+    size_t atLeast = 0, plants = 0;
+    uint64_t seed = 1;
     Host host;
     for (int i = 2; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -129,6 +124,12 @@ int dispatchCheckSourceArgs(int argc, char** argv) {
             }
         } else if (arg == "--at-least" && i + 1 < argc) {
             atLeast = std::strtoull(argv[++i], nullptr, 10);
+        } else if (arg == "--plant" && i + 1 < argc) {
+            plants = std::strtoull(argv[++i], nullptr, 10);
+        } else if (arg == "--run-planted" && i + 2 < argc) {
+            return runPlanted(std::filesystem::absolute(argv[0]).make_preferred().string(), argv[i + 1], argv[i + 2]);
+        } else if (arg == "--seed" && i + 1 < argc) {
+            seed = std::strtoull(argv[++i], nullptr, 10);
         } else if (arg.starts_with("-")) {
             std::fprintf(stderr, "error: unexpected argument '%s' for check-source\n", arg.c_str());
             return 1;
@@ -142,11 +143,12 @@ int dispatchCheckSourceArgs(int argc, char** argv) {
         }
     }
     if (paths.empty()) {
-        std::fputs("usage: bronze check-source <file.js or folder>... [--all] [--fn <name>] [--at-least <n>] [--export <file>] [--lowered <file>] [--host-globals <file>] [--module-root <prefix>=<path>]\n", stderr);
+        std::fputs("usage: bronze check-source <file.js or folder>... [--all] [--fn <name>] [--at-least <n>] [--export <file>] [--lowered <file>] [--plant <n> [--seed <n>]] [--host-globals <file>] [--module-root <prefix>=<path>]\n", stderr);
         return 1;
     }
     std::sort(paths.begin(), paths.end());
     if (scripts) return writeScripts(paths, to);
+    if (plants != 0) return checkPlanted(paths, host, plants, seed, to);
     std::vector<Checked> checked(paths.size());
     if (simple.empty()) {
         atOnce(paths.size(), [&](size_t i) { checked[i] = checkOne(paths[i], !to.empty(), std::nullopt, host); });
@@ -176,7 +178,7 @@ int dispatchCheckSourceArgs(int argc, char** argv) {
         return out ? 0 : 1;
     }
 
-    size_t count[4] = {}, functions = 0, refused = 0;
+    size_t count[4] = {}, functions = 0, refused = 0, unsettled = 0;
     std::map<std::string, size_t> reasons;
     for (size_t i = 0; i < paths.size(); ++i) {
         if (!checked[i].functions) {
@@ -189,6 +191,7 @@ int dispatchCheckSourceArgs(int argc, char** argv) {
             if (!only.empty() && f.name != only) continue;
             ++functions;
             ++count[f.verdict];
+            unsettled += f.verdict == Function::Same && !f.settled;
             const bool wrong = f.verdict == Function::Different || f.verdict == Function::NotShown;
             if (f.verdict == Function::NotCovered) ++reasons[f.why];
             if (!wrong && !all && only.empty()) continue;
@@ -203,6 +206,7 @@ int dispatchCheckSourceArgs(int argc, char** argv) {
     for (size_t i = 0; i < most.size() && i < 25; ++i) std::printf("%6zu not covered: %s\n", most[i].first, most[i].second.substr(0, 160).c_str());
     std::printf("%zu functions: %zu the same as the source, %zu not covered, %zu not shown, %zu different\n", functions, count[Function::Same],
                 count[Function::NotCovered], count[Function::NotShown], count[Function::Different]);
+    if (unsettled != 0) std::printf("%zu of the same are written in one that is not, so that what they take for granted of the scopes around them was not looked at\n", unsettled);
     if (refused != 0 && folder) std::printf("%zu programs do not compile\n", refused);
     if (count[Function::Same] < atLeast) {
         std::printf("fewer than the %zu there should be are the same as the source\n", atLeast);

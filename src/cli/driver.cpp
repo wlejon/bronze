@@ -19,6 +19,7 @@
 #include "check/js_import.h"
 #include "check/js_source_rewriter.h"
 #include "check/package_audit.h"
+#include "check/plant.h"
 #include "check/prove_equiv.h"
 #include "check/static_checker.h"
 #include "check/synth_tests.h"
@@ -401,7 +402,14 @@ int runBuild(const std::string& sourcePath, const std::string& outputPath, std::
 
     const AotIlCacheInputs cacheInputs{sourcePath, moduleOptions, hostGlobals, nativeManifestPath, nativeLibPath};
     std::optional<il::Module> ilModule;
-    if (extra.loweredPath.empty() && extra.checkerPath.empty()) {
+    if (!extra.planted.empty()) {
+        ilModule = lowerChecked(sourcePath, moduleOptions, sources, diags, std::nullopt).il;
+        const auto at = check::PlantedAt::read(extra.planted);
+        if (ilModule && extra.planted != "none" && (!at || check::plant(*ilModule, *at).kind.empty())) {
+            diags.error(Span{}, "no such change to the program: " + extra.planted);
+            ilModule.reset();
+        }
+    } else if (extra.loweredPath.empty() && extra.checkerPath.empty()) {
         ilModule = loadOrLowerAotIl(cacheInputs, nativeManifest ? &*nativeManifest : nullptr, sources, diags, timer);
     } else {
         const std::optional<std::string> given = contentsOf(extra.loweredPath);
@@ -936,6 +944,7 @@ int runDriver(int argc, char** argv) {
             } else if (takeFlagValue(arg, "--fn", i, argc, argv, buildExtra.fnFilter, flagErr) ||
                        takeFlagValue(arg, "--lowered", i, argc, argv, buildExtra.loweredPath, flagErr) ||
                        takeFlagValue(arg, "--proved", i, argc, argv, buildExtra.checkerPath, flagErr) ||
+                       takeFlagValue(arg, "--planted", i, argc, argv, buildExtra.planted, flagErr) ||
                        takeFlagValue(arg, "--extract-mir", i, argc, argv, buildExtra.extractMirPattern, flagErr) ||
                        takeFlagValue(arg, "--extract-mir-out", i, argc, argv, buildExtra.extractMirOutPath, flagErr)) {
                 if (!flagErr.empty()) return fail(flagErr);

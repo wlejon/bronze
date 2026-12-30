@@ -40,6 +40,10 @@ struct JsFunctionCheck {
     uint32_t function = 0;  // in the module
     size_t states = 0;      // walked
     size_t events = 0;      // the operations both came to
+    // Of one that is the same: whether the functions it is written in are too.
+    // They are asked for its name and what it takes for granted of the scopes
+    // around it, which nobody has said of it otherwise.
+    bool settled = false;
 };
 
 struct JsProgramCheck {

@@ -43,6 +43,7 @@ constexpr const char* kSuperAgain = "bronze_super_rebind";
 constexpr const char* kSuperState = "%super";
 
 constexpr size_t kMostStates = 40000;
+constexpr uint32_t kMostAlone = 500;  // passes of a loop by one side only, each of which is known more of
 constexpr size_t kMostSilent = 100000;  // of one side between two operations
 constexpr size_t kStatesApart = 4;      // at one point of both, before they are joined
 
@@ -56,6 +57,8 @@ struct Needs {
     // Of the functions it declares and first speaks of later (js_later.h),
     // the instructions it was at when it came to that.
     std::map<uint32_t, std::set<std::pair<il::BlockId, size_t>>> reached;
+    // The functions made here, whose needs were asked of the scopes here.
+    std::set<uint32_t> asked;
 };
 
 // What one side comes to when it goes on alone.
@@ -88,7 +91,14 @@ public:
         // No source has a function in itself.
         if (!running_.insert(index).second) throw Parted{"makes a function it is itself in"};
         try {
-            done_[index] = compare(index);
+            Done d = compare(index);
+            if (d.check.verdict == JsFunctionCheck::Same) {
+                if (std::string why = objectDiffers(module_.functions[index], d.node); !why.empty()) {
+                    d.check.verdict = JsFunctionCheck::Different;
+                    d.check.why = std::move(why);
+                }
+            }
+            done_[index] = std::move(d);
         } catch (...) {
             running_.erase(index);
             throw;
@@ -96,6 +106,9 @@ public:
         running_.erase(index);
         return *done_[index];
     }
+    // Of each function whether it was made by one that is the same as its source, and so on up to the top level.
+    // Every one has been compared by then.
+    std::vector<bool> settled();
     const SourceFacts& facts() const { return facts_; }
     // The compiled function made from `node`, none if there is not exactly one.
     std::optional<uint32_t> functionOf(const ast::Node* node);
@@ -107,6 +120,8 @@ public:
 private:
     Done compare(uint32_t index);
     Done starts(uint32_t index);
+    // What an object of the function says of itself that one of the source does not, or nothing.
+    std::string objectDiffers(const il::Function& fn, const ast::Node* node) const;
     bool find(const il::Function& fn, js_il_detail::JsFunction& js, std::string& why, const ast::Node** ofClass) const;
 
     const ast::Module& source_;

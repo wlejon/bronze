@@ -92,7 +92,7 @@ Passing `--changed` compares only functions whose IL (or the IL of a module func
 ## Each Function Against Its Source (`bronze check-source`)
 
 ```bash
-bronze check-source <file.js or folder>... [--all] [--fn <name>] [--at-least <n>] [--host-globals <file>] [--module-root <prefix>=<path>]
+bronze check-source <file.js or folder>... [--all] [--fn <name>] [--at-least <n>] [--host-globals <file>] [--module-root <prefix>=<path>] [--plant <n>]
 ```
 
 Compares every function of a program, and its top level, as it was lowered to IL, with what ECMA-262 has its source do: scopes, closures, the temporal dead zone, the order of evaluation and all ways through `if`, loops, `switch`, labels and `try`. The programs of `tests/oracle/cases` take about a second.
@@ -109,6 +109,23 @@ Compares every function of a program, and its top level, as it was lowered to IL
 `bronze check-source <files> --export <file>` compares nothing, and writes the functions out for the checker of [`formal/`](../formal/README.md), which is proved in Lean and covers less. With `--scripts` each file is a classic script, only parsed, and is written out whole, for the definition there to run. `bronze build --proved <checker>` compiles a program only if that checker accepts every function of it, as bronze lowered it or else as `formal/` does.
 
 A function is `same`, `DIFFERENT` (there is a way through it on which the two part), `not shown` (they part in a state that may stand for no run) or `not covered`, with the reason. A function that makes one that is not covered is not covered either.
+
+What a `same` function takes for granted of the scopes around it, and its name, are asked of the function that makes it. Where that one is not covered nobody is asked, and the last line says of how many functions that is so.
+
+- **The function's object.** Its `length`, whether it is strict, a constructor, a class, a generator or async, and whether it has a `prototype`, are compared with the source too.
+
+### Changes planted in the lowering (`--plant`, `--run-planted`)
+
+```bash
+bronze check-source <files> --plant <n> [--seed <n>] > planted.txt           # by this comparison
+bronze check-source <files> --plant <n> [--seed <n>] --export <file>         # written out for formal/'s checker
+bronze check-source --run-planted planted.txt <folder>                       # do those accepted show in what the program prints?
+bronze build <file.js> --planted <function>:<seed> -o <out>                  # one of them, compiled
+```
+
+This measures what the comparison would miss. `--plant` makes up to `<n>` changes to each program after it was lowered, one at a time (`src/check/plant.h`): operands swapped, an instruction left out, done twice or in another order, another operation, constant, name, binding, function, handler, way or value handed on, or another fact of a function's object. Only functions that are `same` and whose makers are too are changed, and the IL verifier passes the result. The same seed gives the same changes.
+
+Many changes make no difference to any run, so one that is accepted is no fault by itself. `--run-planted` builds and runs each program with the change and without, and says `MISSED` where the output differs. A program whose output is not the same each time is `unsteady`, and says nothing. `unseen` is not a proof either: only that this program does not print the difference.
 
 - **`arguments`.** Where a function only reads them it is compiled to be given how many there are, in place of the list, when they are no more than its parameters. Both ways of being called are walked. Given the number, the list it makes at a use must be of each parameter as it came and as long as that number, and once such a list was given to other code no use after that is covered. In `f.apply(t, arguments)`, `apply` is read before `t` is evaluated.
 - **Definitions** (`js_steps_descriptors.h`). `Object.defineProperty` and `Object.defineProperties` with descriptors written out are compiled in place, as one definition for each key: after the object and every value, in order, with the fields the text has and the attributes it says.

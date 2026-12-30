@@ -144,6 +144,7 @@ void Comparison::closureMade(State& s, const Stop& a, uint32_t function, Term sc
     if (inner.check.verdict != JsFunctionCheck::Same) {
         throw NotCovered{"it makes a function that is not shown to be the source's (" + inner.check.name + ": " + inner.check.why + ")"};
     }
+    needs_.asked.insert(function);
     Made made;
     made.function = function;
     made.scope = scope;
@@ -254,6 +255,11 @@ bool Comparison::neverMade(State& s, const Stop& a) {
     if (a.name != "closure") return false;
     const auto f = program_.functionOf(a.node);
     if (!f || creates_.contains(*f)) return false;
+    const uint32_t name = module_.functions[*f].nameKeyIndex;
+    // One of another file is bound as `mod<n>.<name>`, which no name of the source is like.
+    std::string written = terms_[a.args[0]].text;
+    if (const size_t dot = written.find('.'); dot != std::string::npos && program_.isTopLevel(*f)) written = written.substr(dot + 1);
+    if (name < module_.keyConstants.size() && written != key(name)) part(s, "a function has the name `" + key(name) + "` and not " + terms_.shown(a.args[0]));
     // A declaration of the top level is made once.
     const Term made = isTop_ && program_.isTopLevel(*f) ? functionItself(*f) : terms_.symbol(Kind::Object);
     closureMade(s, a, *f, kNoTerm, made);
@@ -484,6 +490,8 @@ void Comparison::walk(State s) {
         if (aLoops && bLoops && !isNew(s, true)) return;
         if (aLoops) s.sourcePasses = true;
         if (bLoops) s.compiledPasses = true;
+        s.alone = aLoops != bLoops ? s.alone + 1 : 0;
+        if (s.alone > kMostAlone) throw NotCovered{"one of the two goes round a loop that the other is not in"};
         if (aLoops || bLoops) continue;
         if (a.what == Stop::Operation && b.what == Stop::Operation) return operation(std::move(s), a, b);
         if (a.what == Stop::Operation) {
@@ -739,6 +747,54 @@ Program::Done Program::starts(uint32_t index) {
     return d;
 }
 
+std::string Program::objectDiffers(const il::Function& fn, const ast::Node* node) const {
+    const auto* e = dynamic_cast<const ast::FunctionExpr*>(node);
+    const auto* f = dynamic_cast<const ast::FunctionDecl*>(node);
+    const Elements* const elements = elementsOf(node);
+    if (!e && !f && !elements) return {};  // the top level has none
+    const std::vector<ast::Param>* params = e ? &e->params : f ? &f->params : nullptr;
+    if (elements) {
+        for (const ast::ClassMethod& m : *elements) {
+            if (m.isConstructor) params = &m.fn->params;
+        }
+    }
+    // 15.1.5 ExpectedArgumentCount: those before the first that may be left out.
+    size_t length = 0;
+    while (params && length < params->size() && !(*params)[length].defaultValue && !(*params)[length].isRest) ++length;
+    if (fn.requiredArgs != length) return "its `length` is " + std::to_string(fn.requiredArgs) + " and not " + std::to_string(length);
+    if (fn.isStrict != (e ? e->strict : f ? f->strict : true)) return fn.isStrict ? "is strict code, and sloppy in the source" : "is sloppy code, and strict in the source";
+    // 10.2.5 MakeConstructor is for a class and for what `function` alone begins; a generator has a `prototype` and no more (15.5.3).
+    const bool isGenerator = e ? e->isGenerator : f && f->isGenerator, isAsync = e ? e->isAsync : f && f->isAsync;
+    const bool constructs = !isGenerator && !isAsync && (!e || e->kind == ast::FunctionKind::Normal || e->kind == ast::FunctionKind::ClassConstructor);
+    const auto has = [&](uint32_t flag) { return (fn.fnFlags & flag) != 0; };
+    if (has(BRONZE_ABI_FN_FLAG_CONSTRUCT) != constructs) return constructs ? "is no constructor" : "is a constructor, and none in the source";
+    if (has(BRONZE_ABI_FN_FLAG_PROTOTYPE) != (constructs || isGenerator)) return "has a `prototype` where the source has none, or none where it has one";
+    if (has(BRONZE_ABI_FN_FLAG_CLASS_CTOR) != (elements != nullptr || (e && e->kind == ast::FunctionKind::ClassConstructor))) return "is a class where the source is none, or none where it is one";
+    if (has(BRONZE_ABI_FN_FLAG_GENERATOR) != isGenerator || has(BRONZE_ABI_FN_FLAG_ASYNC) != isAsync) return "says it is a generator or async where the source is not, or not where it is";
+    return {};
+}
+
+std::vector<bool> Program::settled() {
+    // Its name and what it needs are asked where it is made, and what that hands on where that is made.
+    std::vector<bool> is(module_.functions.size(), false);
+    std::vector<uint32_t> next;
+    for (uint32_t i = 0; i < is.size(); ++i) {
+        if (!module_.functions[i].isEntryPoint || !done_[i] || done_[i]->check.verdict != JsFunctionCheck::Same) continue;
+        is[i] = true;
+        next.push_back(i);
+    }
+    while (!next.empty()) {
+        const uint32_t maker = next.back();
+        next.pop_back();
+        for (const uint32_t f : done_[maker]->needs.asked) {
+            if (is[f]) continue;
+            is[f] = true;
+            next.push_back(f);
+        }
+    }
+    return is;
+}
+
 Program::Done Program::compare(uint32_t index) {
     const il::Function& fn = module_.functions[index];
     if (!fn.blocks.empty() && !fn.blocks[0].instructions.empty() && fn.blocks[0].instructions[0].op == il::Op::CoroStart) return starts(index);
@@ -841,6 +897,8 @@ JsProgramCheck compareWithSource(const ast::Module& source, const il::Module& co
         if (fn.isExternal || fn.isCoroutineBody() || (fn.sourceEnd == 0 && !fn.isEntryPoint)) continue;
         all.functions.push_back(program.of(i).check);
     }
+    const std::vector<bool> settled = program.settled();
+    for (JsFunctionCheck& f : all.functions) f.settled = settled[f.function];
     return all;
 }
 
