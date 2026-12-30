@@ -12,7 +12,8 @@
 //
 // The index is that of the compiled function, which the source has as
 // `(function <index>)` where it makes it. The maker is the index of the
-// function that makes it, `none`, or `top` for the program's top level. The
+// function that makes it, `none`, or `top` for the program's top level, whose
+// body, if it awaits and so has one, has `(top <index of that>)`. The
 // kind is `plain`, or `class` or `extending` for a class's constructor. A hint
 // is what js_compare found of a name of a scope around the function: whether it
 // is asked for having a value, whether it is written, and where compiled code

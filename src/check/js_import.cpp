@@ -145,7 +145,9 @@ public:
         fn.params = std::move(params);
         fn.needsEnv = scope;
         fn.needsThis = receiver;
-        fn.returnType = fn.isEntryPoint ? il::Type::Void : il::Type::Dynamic;
+        // A top level that awaits gives the promise of its body.
+        const bool starts = std::any_of(fn.blocks.at(0).instructions.begin(), fn.blocks.at(0).instructions.end(), [](const il::Instruction& i) { return i.op == il::Op::CoroStart; });
+        fn.returnType = fn.isEntryPoint && !starts ? il::Type::Void : il::Type::Dynamic;
         fn.valueCount = number<uint32_t>(c.at(3).atom);
         fn.blocks.clear();
         fn.replacedBy.clear();

@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <map>
 #include <set>
 #include <utility>
 #include <vector>
@@ -27,11 +28,15 @@ namespace bronze::check {
 
 namespace {
 
+using js_export::asksForFirst;
 using js_export::bits;
+using js_export::classExtends;
 using js_export::compiled;
 using js_export::isNamedByKey;
 using js_export::isUnnamed;
 using js_export::NotWritten;
+using js_export::slotsOfModule;
+using js_export::startedBy;
 using js_export::text;
 
 class Source {
@@ -370,12 +375,26 @@ private:
         return classOf(c, c.name, c.superClass.get(), c.superName, c.homeSuffix, c.methods, by);
     }
 
+    // Of the functions with one name that a scope declares, all but the last, which are never made (10.2.11, 14.2.3 with B.3.2.5).
+    static std::set<const ast::FunctionDecl*> replacedIn(const std::vector<const std::vector<ast::StmtPtr>*>& bodies) {
+        std::map<std::string, const ast::FunctionDecl*> last;
+        std::set<const ast::FunctionDecl*> out;
+        for (const auto* body : bodies) {
+            for (const ast::StmtPtr& s : *body) {
+                const auto* f = dynamic_cast<const ast::FunctionDecl*>(s.get());
+                if (!f) continue;
+                if (const auto [at, isNew] = last.try_emplace(f->name, f); !isNew) out.insert(std::exchange(at->second, f));
+            }
+        }
+        return out;
+    }
+
     // `isBody`: of a function or a script. There a function declared is a `var`,
     // made before anything else; in a block it is a `let` that is.
     // `makes`: its functions are made in it, and not by what it is in.
     std::string list(const std::vector<ast::StmtPtr>& body, bool isBody = false, bool makesThem = true) {
         std::string first, out;
-        std::set<std::string> declared;
+        const std::set<const ast::FunctionDecl*> replaced = replacedIn({&body});
         const std::set<std::string> around = classes_;
         for (const ast::StmtPtr& s : body) {
             const auto* c = dynamic_cast<const ast::ClassDecl*>(s.get());
@@ -392,7 +411,9 @@ private:
         for (const ast::StmtPtr& s : body) {
             const auto* f = dynamic_cast<const ast::FunctionDecl*>(s.get());
             if (const auto at = later.find(s.get()); at != later.end()) {
-                for (const ast::FunctionDecl* g : at->second) out += makes(*g, madeHere(g, {}));
+                for (const ast::FunctionDecl* g : at->second) {
+                    if (!replaced.contains(g)) out += makes(*g, madeHere(g, {}));
+                }
             }
             if (!f) {
                 if (const auto* c = dynamic_cast<const ast::ClassDecl*>(s.get())) {
@@ -402,9 +423,8 @@ private:
                 }
                 continue;
             }
-            if (!makesThem) continue;
             // The `var` that code which is not strict has too is in the source here (parse/block_functions.h).
-            if (!isBody && !declared.insert(f->name).second) throw NotWritten{"two functions of one name in a block"};
+            if (!makesThem || replaced.contains(f)) continue;
             const std::string fn = declaredFunction(*f);
             if (isBody) first += "(var " + name(f->name) + " none) ";
             if (!waiting.contains(f)) first += makes(*f, fn);
@@ -472,12 +492,13 @@ private:
         if (const auto* s = dynamic_cast<const ast::SwitchStmt*>(&stmt)) {
             // Functions declared in a case are of the whole of it, and made before a case is looked for: (switch-declares (<statement> ...) ...).
             std::string makes, out = value(*s->discriminant) + " (";
-            std::set<std::string> declared;
+            std::vector<const std::vector<ast::StmtPtr>*> bodies;
+            for (const ast::SwitchCase& c : s->cases) bodies.push_back(&c.body);
+            const std::set<const ast::FunctionDecl*> replaced = replacedIn(bodies);
             for (const ast::SwitchCase& c : s->cases) {
                 for (const ast::StmtPtr& x : c.body) {
                     const auto* f = dynamic_cast<const ast::FunctionDecl*>(x.get());
-                    if (f && !declared.insert(f->name).second) throw NotWritten{"two functions of one name in a `switch`"};
-                    if (f) makes += "(let " + name(f->name) + " " + declaredFunction(*f) + ") ";
+                    if (f && !replaced.contains(f)) makes += "(let " + name(f->name) + " " + declaredFunction(*f) + ") ";
                 }
             }
             for (const ast::SwitchCase& c : s->cases) out += "(" + optional(c.test) + " " + list(c.body, false, makes.empty()) + ") ";
@@ -820,52 +841,7 @@ std::string exportScript(const std::string& path, const std::string& source, boo
     }
 }
 
-// How many slots the module's record has, none if there is no such record.
-static uint32_t slotsOfModule(const il::Module& module) {
-    for (const il::Function& fn : module.functions) {
-        if (!fn.isEntryPoint) continue;
-        std::map<il::ValueId, uint32_t> records;
-        for (const il::Block& b : fn.blocks) {
-            for (const il::Instruction& i : b.instructions) {
-                if (i.op == il::Op::EnvCreate) records[i.result] = static_cast<uint32_t>(i.immI32);
-                if (i.op == il::Op::ModuleEnvSet) return records[i.operands.at(0)];
-            }
-        }
-    }
-    return 0;
-}
-
-// Whether it extends something; none if it is no class.
-static std::optional<bool> classExtends(const ast::Node* node) {
-    if (const auto* d = dynamic_cast<const ast::ClassDecl*>(node)) return d->superClass || !d->superName.empty();
-    if (const auto* e = dynamic_cast<const ast::ClassExpr*>(node)) return e->superClass || !e->superName.empty();
-    return std::nullopt;
-}
-
-// The body that a function which can stop starts.
-static std::optional<uint32_t> startedBy(const il::Function& fn) {
-    for (const il::Block& b : fn.blocks) {
-        for (const il::Instruction& i : b.instructions) {
-            if (i.op == il::Op::CoroStart) return i.calleeIndex;
-        }
-    }
-    return std::nullopt;
-}
-
-// Whether a constructor asks if a `super()` in it is the first: bronze's calls a function for another, and one that was read in
-// (js_import.h) hands the first the object that `new` made.
-static bool asksForFirst(const il::Module& module, const il::Function& fn) {
-    for (const il::Block& b : fn.blocks) {
-        for (const il::Instruction& i : b.instructions) {
-            if (i.op != il::Op::Call) continue;
-            const std::string& name = module.functions.at(i.calleeIndex).name;
-            if (name == js_compare::kSuperAgain || name == "bronze_super_call_lexical") return true;
-        }
-    }
-    return false;
-}
-
-std::string exportFunctions(const ast::Module& source,const il::Module& compiledModule) {
+std::string exportFunctions(const ast::Module& source, const il::Module& compiledModule) {
     const std::optional<il::Module> back = withLoopsBack(compiledModule);
     const il::Module& lowered = back ? *back : compiledModule;
     js_compare::Program program(source, lowered);
@@ -880,8 +856,9 @@ std::string exportFunctions(const ast::Module& source,const il::Module& compiled
         const std::optional<uint32_t> f = program.functionOf(node);
         if (!f) throw NotWritten{"a function in it that is not compiled once"};
         const bool usesOwn = !own.empty() && program.of(*f).needs.uses.contains(own);
-        // To write it does nothing where the code is not strict (9.1.1.1.5), which a `const` does not do.
-        if (usesOwn && ast::getDeeplyReboundNames(dynamic_cast<const ast::FunctionExpr&>(*node).body).contains(own)) throw NotWritten{"a function that writes the name it has in itself"};
+        // To write it throws as a `const` does in strict code, and else does nothing (9.1.1.1.5).
+        const auto* itself = dynamic_cast<const ast::FunctionExpr*>(node);
+        if (usesOwn && itself && !itself->strict && ast::getDeeplyReboundNames(itself->body).contains(own)) throw NotWritten{"a function that writes the name it has in itself"};
         return Source::Made{*f, program.of(*f).needs.uses.contains("this"), usesOwn};
     };
     // Code that was read in (js_import.h) does not ask for the object of a template before it makes it.
@@ -912,6 +889,26 @@ std::string exportFunctions(const ast::Module& source,const il::Module& compiled
         const uint32_t makes = startedBy(fn).value_or(index);
         for (const auto& [made, at] : needs[index]->unmade) maker.at(made) = std::to_string(makes);
     }
+    // The comparison does not come to every one where it stops at something it does not cover. One that a body declares is made as that begins.
+    std::map<uint32_t, std::map<uint32_t, Spot>> declares;
+    for (uint32_t index = 0; index < lowered.functions.size(); ++index) {
+        if (!needs[index]) continue;
+        const il::Function& fn = lowered.functions[index];
+        const ast::Node* node = fn.isEntryPoint ? nullptr : program.nodeOf(index);
+        const auto* declared = dynamic_cast<const ast::FunctionDecl*>(node);
+        const auto* made = dynamic_cast<const ast::FunctionExpr*>(node);
+        if (!fn.isEntryPoint && !declared && !made) continue;
+        const uint32_t makes = startedBy(fn).value_or(index);
+        const il::Function& runs = lowered.functions.at(makes);
+        if (runs.blocks.empty() || runs.blocks[0].instructions.empty()) continue;
+        for (const auto& statement : fn.isEntryPoint ? source.body : declared ? declared->body : made->body) {
+            const auto* d = dynamic_cast<const ast::FunctionDecl*>(statement.get());
+            const std::optional<uint32_t> f = d ? program.functionOf(d) : std::nullopt;
+            if (!f || maker.at(*f) != "none") continue;
+            maker.at(*f) = std::to_string(makes);
+            declares[index].emplace(*f, Spot{0, runs.blocks[0].instructions.size() - 1});
+        }
+    }
     for (uint32_t index = 0; index < lowered.functions.size(); ++index) {
         if (!needs[index]) continue;
         const il::Function& fn = lowered.functions[index];
@@ -923,6 +920,7 @@ std::string exportFunctions(const ast::Module& source,const il::Module& compiled
         for (const auto& [made, at] : needs[index]->unmade) {
             if (!needs[index]->reached.contains(made)) unmade += spot(made, at);
         }
+        for (const auto& [made, at] : declares[index]) unmade += spot(made, at);
         for (const auto& [made, found] : needs[index]->reached) {
             if (const auto at = spotOf(runs_, made, found)) (needs[index]->unmade.contains(made) ? unmade : later) += spot(made, *at);
         }
@@ -934,13 +932,12 @@ std::string exportFunctions(const ast::Module& source,const il::Module& compiled
         const std::string tail = "\n " + outside(*needs[index]) + "\n " + unmade + ")\n " + later + "))\n";
         bool hasBody = false;
         uint32_t bodyIndex = 0;
-        if (!fn.isEntryPoint) {
-            if (const std::optional<uint32_t> started = startedBy(fn)) {
-                hasBody = true;
-                bodyIndex = *started;
-            }
+        if (const std::optional<uint32_t> started = startedBy(fn)) {
+            hasBody = true;
+            bodyIndex = *started;
         }
-        const std::string ofBody = hasBody ? std::to_string(bodyIndex) + " " + std::to_string(index) + " plain " + text((fn.displayName.empty() ? fn.name : fn.displayName) + ", its body") : "";
+        const std::string by = fn.isEntryPoint ? " (top " + std::to_string(index) + ")" : " " + std::to_string(index);
+        const std::string ofBody = hasBody ? std::to_string(bodyIndex) + by + " plain " + text((fn.displayName.empty() ? fn.name : fn.displayName) + ", its body") : "";
         try {
             const il::Function& its_ = hasBody ? lowered.functions.at(bodyIndex) : fn;
             const bool hasCounted = its_.argumentsIsCount;
@@ -954,9 +951,9 @@ std::string exportFunctions(const ast::Module& source,const il::Module& compiled
             const std::vector<ast::Param> none;
             if (fn.isEntryPoint) {
                 if (!source.scriptStrictness.empty()) throw NotWritten{"scripts of more than one kind"};
-                if (startedBy(fn)) throw NotWritten{"a top level that awaits"};
                 js.params = &none;
                 js.body = &source.body;
+                js.isAsync = hasBody;  // one that awaits
                 its = writes.function(js, source.strict, false, which);
             } else if (extends) {
                 const auto* declared = dynamic_cast<const ast::ClassDecl*>(node);

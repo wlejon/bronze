@@ -53,7 +53,10 @@ std::string failed(const std::vector<std::string>& command, int64_t timeoutMs) {
     host::ProcOptions options;
     options.timeoutMs = timeoutMs;
     options.mergeStderr = true;
-    const host::ProcResult r = host::execProcess(command, options);
+    // Windows finds no program by a relative path with `/` in it. One without a folder is looked for in PATH.
+    std::vector<std::string> found = command;
+    if (const fs::path program = command[0]; program.has_parent_path()) found[0] = fs::absolute(program).make_preferred().string();
+    const host::ProcResult r = host::execProcess(found, options);
     if (!r.spawnError.empty()) return "cannot run '" + command[0] + "': " + r.spawnError;
     if (r.timedOut) return "the checker came to no end in " + std::to_string(timeoutMs / 1000) + " s";
     if (r.exitCode == 0) return {};

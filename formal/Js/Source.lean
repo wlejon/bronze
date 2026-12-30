@@ -812,22 +812,18 @@ def head (strict : Bool) (kind : String) (target : Sx) : R (List Stmt × List St
 
 mutual
 /-- A statement; `labels` are those right before it. A declaration with a pattern is more than one. -/
-partial def stmt (strict : Bool) (labels : List String) : Sx → R (List Stmt)
-  -- A `yield*` is a loop: a statement that is no more than one, or that gives its value to a name or returns it, is that and then the rest.
-  | .list [.word "expr", .list [.word "delegated", e]] => return [.block (handsOn false (← expr strict e))]
-  | .list [.word "expr", .list [.word "async-delegated", e]] => return [.block (handsOn true (← expr strict e))]
-  | .list [.word "return", .list [.word "delegated", e]] => return [.block (handsOn false (← expr strict e) ++ [.ret (some (.ident "%out"))])]
-  | .list [.word "return", .list [.word "async-delegated", e]] => return [.block (handsOn true (← expr strict e) ++ [.ret (some (.ident "%out"))])]
-  | .list [.word "expr", .list [.word "binary", .word "=", .list [.word "name", .text x], .list [.word "delegated", e]]] =>
-    return [.block (handsOn false (← expr strict e) ++ [.expr (.assign (← named x) (.ident "%out"))])]
-  | .list [.word how, .text x, .list [.word "delegated", e]] => do
+partial def stmt (strict : Bool) (labels : List String) (s : Sx) : R (List Stmt) := do
+  -- A `yield*` is a loop: a statement that begins with one is that and then the rest.
+  let some (async, e, s) := delegating s | plainStmt strict labels s
+  let run := handsOn async (← expr strict e)
+  match s with
+  | .list [.word how, .text x, v] =>
     let x ← named x
-    let run := handsOn false (← expr strict e)
-    match how with
-    | "let" => return [.declare x false, .block (run ++ [.expr (.init x (.ident "%out"))])]
-    | "const" => return [.declare x true, .block (run ++ [.expr (.init x (.ident "%out"))])]
-    | "var" => return [.var x none, .block (run ++ [.expr (.assign x (.ident "%out"))])]
-    | _ => .error "a statement of another kind"
+    let v ← expr strict v
+    return if how = "var" then [.var x none, .block (run ++ [.expr (.assign x v)])]
+      else [.declare x (how = "const"), .block (run ++ [.expr (.init x v)])]
+  | s => return [.block (run ++ (← plainStmt strict labels s))]
+partial def plainStmt (strict : Bool) (labels : List String) : Sx → R (List Stmt)
   | .list [.word "expr", e] => return [.expr (← expr strict e)]
   -- A class whose name is bound to nothing else, in the function that declares it
   | .list [.word "let-class", .text x, .list [.word "class-made", name, base, .text suffix, ctor, .list tables, .list elements, .list its]] => do

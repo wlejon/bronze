@@ -451,24 +451,24 @@ structure Lowered where
   made : List (Nat × Around)              -- what is said of the scopes around those it makes
   stops : Std.HashMap Nat (J Unit)        -- where the source is at each block that is entered from more than one place
 
-/-- A function whose call starts another, its body, with what it is given: that is made in the scope this one was made in. -/
-def starting (s : Around) (f : Fn) : Option Lowered := match f.body with
+/-- A function whose call starts another, its body, with what it is given: that is made in the scope this one was made in, or in its own, which
+binds nothing, if it is the top level. -/
+def starting (s : Around) (needs : Nat → List String) (f : Fn) : Option Lowered := match f.body with
   | [.ret (some (.opr (.host (.other how)) (.func body :: args)))] =>
     if !how.startsWith "start " then none else
     let n := f.params.length
     let given := (if args.length > n then [2] else []) ++ (List.range n).map (· + 3)
     let code : Array Il.Ins := #[.op (n + 3) (.host (.closure body)) [0, 1], .op (n + 4) (.host (.other how)) ((n + 3) :: given)]
-    some ⟨f, ⟨true, List.range (n + 3), n + 5, #[⟨[], code, .ret (n + 4), none⟩]⟩, [(body, s)], {}⟩
+    some ⟨f, ⟨true, List.range (n + 3), n + 5, #[⟨[], code, .ret (n + 4), none⟩]⟩, [(body, if s.inside then s else ⟨true, [], needs body, none, none⟩)], {}⟩
   | _ => none
 
 /-- The function lowered. `needs` are the names a function has from around it, those of the functions in it too, and `generator` says which
-functions start a generator. -/
-def lower (s : Around) (needs : Nat → List String) (generator : Nat → Bool) (f : Fn) : Except String Lowered :=
-  if let some l := starting s f then .ok l else
+functions start a generator. The top level and its body (`isTop`) are given no scope. -/
+def lower (s : Around) (isTop : Bool) (needs : Nat → List String) (generator : Nat → Bool) (f : Fn) : Except String Lowered :=
+  if let some l := starting s needs f then .ok l else
   let n := f.params.length
-  -- The top level is made in no scope.
-  let st : J R := J.start f (.reg (if s.inside then 0 else n + 3)) (entryOf f (.reg 2) ((List.range n).map fun i => .reg (i + 3)))
-  let first : Cur := { id := 0, body := if s.inside then #[] else #[.const (n + 3) .undef], next := n + 4, scopes := {}, joins := [] }
+  let st : J R := J.start f (.reg (if isTop then n + 3 else 0)) (entryOf f (.reg 2) ((List.range n).map fun i => .reg (i + 3)))
+  let first : Cur := { id := 0, body := if isTop then #[.const (n + 3) .undef] else #[], next := n + 4, scopes := {}, joins := [] }
   match (blocks s needs generator f.strict 100000).run { blocks := #[default], todo := [(first, st)] } with
   | (.ok (), w) =>
     let stops := w.table.fold (init := {}) fun m _ ks => ks.foldl (init := m) fun m (k, b) => m.insert b (k.state.map fun _ => ())
@@ -509,7 +509,7 @@ where
       if out.contains i then go rest out else
       match ((p.ones[i]?).map (·.fn)).getD (.error "no function") with
       | .error why => go rest (out.insert i (s, .error why))
-      | .ok f => match lower s (needs.getD · []) p.generator f with
+      | .ok f => match lower s (p.isTop i) (needs.getD · []) p.generator f with
         | .error why => go rest (out.insert i (s, .error s!"not lowered: {why}"))
         | .ok l => go (l.made ++ rest) (out.insert i (s, .ok l))
 

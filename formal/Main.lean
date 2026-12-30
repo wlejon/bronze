@@ -111,7 +111,7 @@ def programs (forms : Array Sx) : Except String (Array Read.Program) := do
 /-- Every function of a program, lowered from its source (Simple.lean) -/
 def lowered (p : Read.Program) : Std.HashMap Nat (Around × Except String Simple.Lowered) :=
   let needs := Simple.needsOf p
-  let tops := (p.ones.toList.filter (·.2.top)).map (·.1)
+  let tops := (p.ones.toList.filter fun (_, o) => o.top && o.maker.isNone).map (·.1)
   tops.foldl (init := {}) fun out i => (Simple.tree p needs i ⟨false, [], [], none, none⟩).fold (fun out k v => out.insert k v) out
 
 /-- The text of that for bronze, of a program of which each function is lowered -/

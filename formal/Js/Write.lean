@@ -417,8 +417,9 @@ def last (isTop : Bool) : Il.Last → M Unit
 where
   to (t : Il.Target) : M String := return s!"({" ".intercalate ((t.block :: (← t.args.mapM value)).map toString)})"
 
-/-- A function, as one that is given its scope: `(scope <`this`> <parameters> <values> (<block> ...))` -/
-def function (extends_ adopts : Nat → Bool) (g : Nat) (this isTop : Bool) (f : Il.Func) : Except String String := do
+/-- A function, as one that is given its scope: `(scope <`this`> <parameters> <values> (<block> ...))`. The top level is given none, nor is its
+body, if it has one; `isLast` is one that gives nothing, which is the top level that has no body. -/
+def function (extends_ adopts : Nat → Bool) (g : Nat) (this isTop isLast : Bool) (f : Il.Func) : Except String String := do
   let n := f.params.length - 3
   let first := (if isTop then 0 else 1) + (if this then 1 else 0)
   let given := (List.range n).map fun i => (i + 3, first + i)
@@ -442,7 +443,7 @@ def function (extends_ adopts : Nat → Bool) (g : Nat) (this isTop : Bool) (f :
       | [.op _ (.host (.closure body)) _, .op d (.host (.other how)) (_ :: args)] =>
         match ["start generator", "start async", "start async-generator"].idxOf? how with
         | some kind => do
-          let r ← gives "dynamic" "coro.start" (0 :: (← args.mapM value)) { integer := kind, slot := body }
+          let r ← gives "dynamic" "coro.start" ((if isTop then [] else [0]) ++ (← args.mapM value)) { integer := kind, slot := body }
           know fun k => { k with values := k.values.insert d r }
         | none => inTurn extends_ (if this then some (first - 1) else none) block.body.toList
       | is => inTurn extends_ (if this then some (first - 1) else none) is
@@ -452,8 +453,8 @@ def function (extends_ adopts : Nat → Bool) (g : Nat) (this isTop : Bool) (f :
         if adopts g then
           let r ← helper "bronze_generator_adopt" [← value a, ← gives "dynamic" "env.get" [0]]
           if let some r := r then put (shown "ret" "dynamic" none [r])
-        else last isTop block.last
-      | l => last isTop l
+        else last isLast block.last
+      | l => last isLast l
     let ((), w) ← write.run { next, known }
     next := w.next
     let handler := match block.handler with
@@ -482,7 +483,8 @@ def program (p : Read.Program) (all : List (Nat × Simple.Lowered)) : Except Str
   for (i, l) in all do
     let some o := p.ones[i]? | throw "no function"
     let c ← o.code
-    let text ← match function extends_ p.generator i c.this o.top l.code with
+    let isLast := o.top && o.maker.isNone && !(c.all.any (·.op = "coro.start"))
+    let text ← match function extends_ p.generator i c.this o.top isLast l.code with
       | .ok text => pure text
       | .error why => throw s!"{o.name}: {why}"
     out := out ++ s!"(lowered {i} {text})\n"

@@ -83,7 +83,9 @@ def handsOn (async : Bool) (e : Expr) : List Stmt :=
       .let "%result" (some given),
       .ite (.logic .and returned (.opr .nullish [result])) [.ret (some (name "%received"))] []] ++
       (if async then [set "%result" (other "check iterator result" [awaited result])] else []) ++ [
-      .ite (getOf "done" result) [.const "%last" (getOf "value" result), .ite returned [.ret (some (name "%last"))] [], set "%out" (name "%last"), .brk none] []] ++ again)]
+      -- What the inner iterator returned is not awaited, as what a `return` of an async generator's gives is.
+      .ite (getOf "done" result) [.const "%last" (getOf "value" result),
+        .ite returned [if async then .expr (returning (name "%last")) else .ret (some (name "%last"))] [], set "%out" (name "%last"), .brk none] []] ++ again)]
 
 /-! ## What stops a function of a script
 
@@ -131,6 +133,26 @@ def delegated (async : Bool) : List Stmt :=
     .tryCatch [set "got" (if async then asyncYield (name "v") else other "yield whole" [name "r"]), set "how" (.lit (text "next"))] (some "e")
       [.ite (other "is a return" [name "e"]) [set "how" (.lit (text "return")), set "got" (other "value of return" [name "e"])]
         [set "how" (.lit (text "throw")), set "got" (name "e")]]]]
+
+/-- An expression that does nothing before a `yield*` in it: whether that is an async one, what it goes through, and the expression with its
+value, `%out`, in its place -/
+def delegates : Sx → Option (Bool × Sx × Sx)
+  | .list [.word "delegated", e] => some (false, e, .list [.word "name", .text (Str.of "%out")])
+  | .list [.word "async-delegated", e] => some (true, e, .list [.word "name", .text (Str.of "%out")])
+  | .list [.word "binary", .word op, .list [.word "string", s], e] =>
+    if ["&&", "||", "??"].contains op then none else
+    (delegates e).map fun (async, e, v) => (async, e, .list [.word "binary", .word op, .list [.word "string", s], v])
+  | _ => none
+
+/-- The same of a statement, which is that expression, returns it or gives it to a name -/
+def delegating : Sx → Option (Bool × Sx × Sx)
+  | .list [.word "expr", .list [.word "binary", .word "=", .list [.word "name", x], e]] =>
+    (delegates e).map fun (async, e, v) => (async, e, .list [.word "expr", .list [.word "binary", .word "=", .list [.word "name", x], v]])
+  | .list [.word how, e] =>
+    if how = "expr" || how = "return" then (delegates e).map fun (async, e, v) => (async, e, .list [.word how, v]) else none
+  | .list [.word how, .text x, e] =>
+    if ["let", "const", "var"].contains how then (delegates e).map fun (async, e, v) => (async, e, .list [.word how, .text x, v]) else none
+  | _ => none
 
 /-- Whether an expression, as it is written out, has a `?.` that ends it (13.3.9) -/
 partial def isChain : Sx → Bool

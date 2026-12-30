@@ -1,8 +1,11 @@
 #include "check/js_export_compiled.h"
 
+#include "check/js_comparison.h"
+
 #include <bit>
 #include <cstdint>
 #include <cstdio>
+#include <map>
 
 namespace bronze::check::js_export {
 
@@ -20,6 +23,12 @@ bool isNamedByKey(const ast::Expr& e) {
         }
     }
     return true;
+}
+
+std::optional<bool> classExtends(const ast::Node* node) {
+    if (const auto* d = dynamic_cast<const ast::ClassDecl*>(node)) return d->superClass || !d->superName.empty();
+    if (const auto* e = dynamic_cast<const ast::ClassExpr*>(node)) return e->superClass || !e->superName.empty();
+    return std::nullopt;
 }
 
 // UTF-8, where a surrogate without its other half is written like any code
@@ -120,6 +129,39 @@ std::string compiled(const il::Module& module, const il::Function& fn) {
         out += "))";
     }
     return out + "))";
+}
+
+uint32_t slotsOfModule(const il::Module& module) {
+    for (const il::Function& fn : module.functions) {
+        std::map<il::ValueId, uint32_t> records;
+        for (const il::Block& b : fn.blocks) {
+            for (const il::Instruction& i : b.instructions) {
+                if (i.op == il::Op::EnvCreate) records[i.result] = static_cast<uint32_t>(i.immI32);
+                if (i.op == il::Op::ModuleEnvSet) return records[i.operands.at(0)];
+            }
+        }
+    }
+    return 0;
+}
+
+std::optional<uint32_t> startedBy(const il::Function& fn) {
+    for (const il::Block& b : fn.blocks) {
+        for (const il::Instruction& i : b.instructions) {
+            if (i.op == il::Op::CoroStart) return i.calleeIndex;
+        }
+    }
+    return std::nullopt;
+}
+
+bool asksForFirst(const il::Module& module, const il::Function& fn) {
+    for (const il::Block& b : fn.blocks) {
+        for (const il::Instruction& i : b.instructions) {
+            if (i.op != il::Op::Call) continue;
+            const std::string& name = module.functions.at(i.calleeIndex).name;
+            if (name == js_compare::kSuperAgain || name == "bronze_super_call_lexical") return true;
+        }
+    }
+    return false;
 }
 
 }  // namespace bronze::check::js_export

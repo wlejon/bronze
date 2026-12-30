@@ -168,7 +168,7 @@ partial def Program.absent (p : Program) (i : Nat) : List String := match p.ones
     ((mine ++ inner).filter fun x => !o.has x).eraseDups
 
 def Program.around (p : Program) (inside : Std.HashMap Nat (List String)) (flags : Shared) (i : Nat) (o : One) : Around :=
-  if o.top then ⟨false, [], [], none, none⟩ else
+  if o.top then (if o.maker.isSome then ⟨true, [], p.absent i, none, none⟩ else ⟨false, [], [], none, none⟩) else
   let level := p.level i
   let outers := (o.hints.filter fun h => o.has h.name).map fun h =>
     let own := h.places.findSome? fun

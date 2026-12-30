@@ -150,7 +150,7 @@ def hint : Sx → R Hint
 /-- A function of the program -/
 structure One where
   name : String
-  top : Bool                       -- it is the program's top level
+  top : Bool                       -- it is the program's top level, or the body of one that awaits, which that makes
   maker : Option Nat               -- the function that makes it
   extending : Option Bool          -- of a class's constructor, whether that extends another
   fn : R Fn
@@ -193,7 +193,7 @@ structure Program where
 
 def one (maker : Sx) (kind : String) (source compiled : Sx) (why : Option Str) (name : Str) (hints unmade later : List Sx) : R One := do
   let from_ ← match maker with
-    | .nat n => .ok (some n)
+    | .nat n | .list [.word "top", .nat n] => .ok (some n)
     | .word _ => .ok none
     | _ => .error "a maker of another kind"
   let spot : Sx → R (Nat × Nat × Nat)
@@ -202,7 +202,7 @@ def one (maker : Sx) (kind : String) (source compiled : Sx) (why : Option Str) (
   let unmade ← unmade.mapM spot
   let later ← later.mapM spot
   let top := match maker with
-    | .word "top" => true
+    | .word "top" | .list [.word "top", _] => true
     | _ => false
   let hints ← hints.mapM hint
   let extending : Option Bool := if kind = "plain" then none else some (kind == "extending")
