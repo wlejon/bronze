@@ -1,7 +1,7 @@
 /-
 Which functions Read.lean reads otherwise than one instruction after the other,
 each for what it does itself, and by which of its rules. Every rule says that
-nothing can tell the difference. Of some that is proved (`byName`, `byMoves`),
+nothing can tell the difference. Of some that is proved (`byName`, `byMoves`, `byBoth`),
 where the second and the third checker accept the function. Of the others no
 proof here is: so the functions read by them are those of which more is trusted
 than what an instruction does.
@@ -15,6 +15,9 @@ def byName : List String := ["a function called by its name is one that was made
 /-- Those that are proved, and not trusted, of a function that `Moves.follows` accepts (InOrder.lean) -/
 def byMoves : List String := ["something new is made after the method it is for is looked up", "a method of a built-in object is looked up when that is",
   "what a class extends is looked at before its function is made", "the prototype of a class is read once", "the key of a method is made one before the function"]
+
+/-- One more, if the second checker accepts each function of the program too -/
+def byBoth : String := "undefined arguments at the end are not passed"
 
 /-- The rules by which the function `i` is read -/
 def Program.rules (p : Program) (i : Nat) (closing exact : Bool) : List String := Id.run do
@@ -40,7 +43,7 @@ def Program.rules (p : Program) (i : Nat) (closing exact : Bool) : List String :
     (byMoves[3], all.any fun r => r.op = "prop.get" && r.key = some (Str.of "prototype") &&
       all.any fun q => w.isClass q && q.result = r.args.head?),
     (byMoves[4], has "method.def.computed" || has "accessor.def.computed"),
-    ("undefined arguments at the end are not passed", !exact && all.any fun r => r.op = "call.direct" && r.args.getLast?.any w.isBlank),
+    (byBoth, !exact && all.any fun r => r.op = "call.direct" && r.args.getLast?.any w.isBlank),
     ("an array of the rest is what is in it", all.any fun r => r.result.any fun d => (w.restOf d).isSome),
     ("the object of a tagged template is there", has "template.object"),
     ("a function is named by an operation", all.any (·.namesFunctions)),

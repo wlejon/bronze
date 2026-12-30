@@ -163,13 +163,13 @@ def notLiteral (p : Read.Program) (how : Std.HashMap Nat (Bool × Bool)) : List 
 `real` it is the reading without the objects, and else the first. Such a function stays as it is read, so it has to be accepted as that: if one is
 not, nothing is shown of the program. -/
 def notInOrder (p : Read.Program) (how : Std.HashMap Nat (Bool × Bool)) (real : Bool) : List (Nat × Thunk String) :=
-  let accepts (a b : Il.Func) : Bool := let (hid, knows) := Moves.guess a b; Moves.follows a.values hid knows a b
+  let accepts (a b : Il.Func) : Bool := let (hid, knows) := Moves.guess real a b; Moves.follows real a.values hid knows a b
   let all := (p.ones.toList.mergeSort fun a b => a.1 ≤ b.1).filterMap fun (i, _) =>
     let (closing, exact) := how.getD i (false, false)
     match p.pair i closing exact real, p.pair i closing exact real (inOrder := true) with
     | .ok (_, a), .ok (_, b) => if accepts a b then none else
         let itself := accepts a a
-        some (i, Thunk.mk fun _ => if itself then Moves.stopsAt a b else s!"not even as it is read: {Moves.stopsAt a a}", itself)
+        some (i, Thunk.mk fun _ => if itself then Moves.stopsAt real a b else s!"not even as it is read: {Moves.stopsAt real a a}", itself)
     | _, _ => some (i, Thunk.pure "it is not covered", true)
   match all.find? (!·.2.2) with
   | none => all.map fun (i, why, _) => (i, why)
@@ -283,7 +283,9 @@ def main (args : List String) : IO UInt32 := do
       if !simple && !unlike.contains (a.program, a.fn) then literals := literals + 1
       if !simple && !moved.contains (a.program, a.fn) then inOrder := inOrder + 1
       let rules := rules.filter fun r =>
-        (refused.contains a.program || !Read.byName.contains r) && (moved.contains (a.program, a.fn) || !Read.byMoves.contains r)
+        let named := !refused.contains a.program
+        let inPlace := !moved.contains (a.program, a.fn)
+        !(named && Read.byName.contains r || inPlace && Read.byMoves.contains r || named && inPlace && r = Read.byBoth)
       if rules.isEmpty then asIs := asIs + 1 else rearranged := rearranged.insert a.program
       for rule in rules do
         let (n, alone) := byRule.getD rule (0, 0)

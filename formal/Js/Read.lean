@@ -942,7 +942,7 @@ def Program.pair (p : Program) (i : Nat) (closing exact real inOrder : Bool := f
   let module := if o.top then c.all.findSome? fun r => if r.op = "module.env.set" then r.args.head? else none else none
   let given := module.getD (n + 1)
   let own := if (p.kept.getD i []).isEmpty then given else n + 2
-  let w : With := { real, inOrder, exact, program := p, self := i, one := o, code := c, env := if c.scope then 0 else n, given, own, called := n + 6, free := n + 3, free' := n + 4, held := n + 5 }
+  let w : With := { real, inOrder, exact := exact || (real && inOrder), program := p, self := i, one := o, code := c, env := if c.scope then 0 else n, given, own, called := n + 6, free := n + 3, free' := n + 4, held := n + 5 }
   let w := { w with second := (c.all.filterMap fun (r : Raw) => if r.op = "global.get" || w.isClass r then r.result else none).toArray }
   let start : List Il.Ins := if o.top && module.isNone then [.const w.free .undef, .envCreate given w.free 0] else []
   let keepsAt ← w.keepsAt

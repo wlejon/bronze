@@ -17,6 +17,7 @@ variable {W : Type} {P : Platform W}
 def Holds (P : Platform W) (x : Names) (b : St W) (vals vals' : Array Value) : Fact → Prop
   | .callable d => ∃ o, val vals d = .obj o true
   | .fixed o m f => ∃ v, Fixed P b.world.rest (val vals' o) m v ∧ x.ren.same (val vals f) v
+  | .blank d => val vals' d = .undef
 
 /-- The things that the first has not made are in the second's registers, and were made of what is there. -/
 def Waits (b : St W) (vals' : Array Value) : List Pending → List (Thing × Value) → Prop
@@ -38,6 +39,7 @@ variable {n : Nat} {x y : Names} {b b' : St W} {s : Now} {es : List (Thing × Va
 theorem Holds.later (t : Step P x b y b') : ∀ {f : Fact}, Holds P x b vals vals' f → Holds P y b' vals vals' f
   | .callable _, h => h
   | .fixed _ _ _, ⟨v, h, l⟩ => ⟨v, h.later t.later, t.names.1.same l⟩
+  | .blank _, h => h
 
 theorem Waits.later (t : Step P x b y b') : ∀ {ps : List Pending} {es : List (Thing × Value)}, Waits b vals' ps es → Waits b' vals' ps es
   | [], [], _ => trivial
@@ -53,6 +55,9 @@ theorem Holds.put {d : Nat} {v v' : Value} : ∀ {f : Fact}, f.of d = false → 
   | .fixed o m f, n, h => by
     simp only [Fact.of, Bool.or_eq_false_iff, decide_eq_false_iff_not] at n
     simp only [Holds, val_set_other n.1, val_set_other n.2]; exact h
+  | .blank e, n, h => by
+    simp only [Fact.of, decide_eq_false_iff_not] at n
+    simp only [Holds, val_set_other n]; exact h
 
 theorem Waits.put {d : Nat} {v' : Value} : ∀ {ps : List Pending} {es : List (Thing × Value)}, (ps.all fun p => p.d ≠ d && !p.args.contains d) = true → Waits b vals' ps es →
     Waits b (vals'.setIfInBounds d v') ps es
@@ -253,7 +258,7 @@ end
 /-! ## The hosts -/
 
 /-- What is asked of the hosts of the two -/
-structure Hosts (S : Settled P) (h₁ : Host (St W)) (h₂ : Nat → Host (St W)) : Prop where
+structure Hosts (S : Settled P) (real : Bool) (h₁ : Host (St W)) (h₂ : Nat → Host (St W)) : Prop where
   like : ∀ L, HostLike (between S L).likeness h₁ h₂
   makes₁ : Makes P h₁
   makes₂ : ∀ n, Makes P (h₂ n)
@@ -263,9 +268,11 @@ structure Hosts (S : Settled P) (h₁ : Host (St W)) (h₂ : Nat → Host (St W)
     ∀ n, 1 ≤ n → perform (h₂ n) (.host o) args b = some (.ok v, b)
   direct : ∀ {L x a b g args args'}, Good S L x a b → x.ren.all args args' →
     Does S L x (perform h₁ (.host (.direct g)) args) a (fun n => perform (h₂ n) (.host (.direct g)) args') b
+  fewer : real = true → ∀ n g args more, 3 ≤ args.length → (∀ v ∈ more, v = .undef) →
+    perform (h₂ n) (.host (.direct g)) (args ++ more) = perform (h₂ n) (.host (.direct g)) args
 
 /-- Every operation, on operands that are the same -/
-theorem does_perform {S : Settled P} {h₁ : Host (St W)} {h₂ : Nat → Host (St W)} (H : Hosts S h₁ h₂) {L : List (Thing × Value)} {x : Names} {a b : St W} (g : Good S L x a b)
+theorem does_perform {S : Settled P} {real : Bool} {h₁ : Host (St W)} {h₂ : Nat → Host (St W)} (H : Hosts S real h₁ h₂) {L : List (Thing × Value)} {x : Names} {a b : St W} (g : Good S L x a b)
     (o : Op) {args args' : List Value} (h : x.ren.all args args') : Does S L x (perform h₁ o args) a (fun n => perform (h₂ n) o args') b := by
   by_cases n : o.ofScopes = false
   · intro r a' e
