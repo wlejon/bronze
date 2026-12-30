@@ -14,10 +14,13 @@ With `real` a function is read as it runs, without those objects: a call by a
 name runs the code of the function. That this does what the other reading does
 is what Erase.lean compares, and is proved.
 
+A few steps are read at another place than the code has them, where the source
+has its own. With `inOrder` they are where they are: Moves.lean compares that.
+
 A form there is no meaning for here is not covered, and is never guessed at.
 -/
 import Js.Functions
-import Js.Il
+import Js.Moves
 import Std.Data.HashMap
 import Std.Data.HashSet
 namespace Js.Read
@@ -268,6 +271,7 @@ def operator? : String → Option BinOp
 /-- What a compiled function's instructions are read with: the function, and values that it has here besides its own -/
 structure With where
   real : Bool := false     -- calls by a name are what they are, and no object is made that compiled code does not make (Erase.lean)
+  inOrder : Bool := false  -- each step is where the code has it (Moves.lean)
   exact : Bool             -- a call by a name was written with each argument it has
   program : Program
   self : Nat
@@ -661,7 +665,7 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
     return [.op d (.host (if r.integer ≠ 0 then .typeofGlobal x else .global x)) []]
   | "prop.get" => match r.args with
     | [o] =>
-      if r.key = some (Str.of "prototype") && w.code.all.any (fun q => w.isClass q && q.result = some o) then return [.move d (w.prototypeOf o)]
+      if !w.inOrder && r.key = some (Str.of "prototype") && w.code.all.any (fun q => w.isClass q && q.result = some o) then return [.move d (w.prototypeOf o)]
       return [.op d (.host (.get (← text))) r.args]
     | _ => no
   | "elem.get" => return [.op d (.host .getAt) r.args]
@@ -816,14 +820,15 @@ def With.isMoved (w : With) (r : Raw) : Bool :=
     | [_, q] => q.args = r.args && q.slot = r.slot && q.depth = r.depth
     | _ => false)
 
-/-- What there is before an instruction besides: the functions made there that compiled code has no object of, or that it made before -/
-def With.before (w : With) (code : List Raw) (block i : Nat) : R (List Il.Ins) := do
+/-- What there is in a block besides, each before which instruction: the functions made there that compiled code has no object of, or that it
+made before -/
+def With.besideIn (w : With) (code : List Raw) (block : Nat) : List (Nat × R (List Il.Ins)) :=
   let order (g : Nat) : Nat := (w.one.first.idxOf? g).getD w.one.first.length
   let all := (if w.real then [] else w.one.unmade.map (·, false)) ++ w.one.later.map (·, true)
   let all := all.mergeSort fun (x, _) (y, _) => order x.1 < order y.1 || (order x.1 = order y.1 && x.1 ≤ y.1)
-  return (← all.mapM fun ((g, b, at_), made) => do
-    if b ≠ block then return [] else
-    if made then return ← if at_ = i then (w.moved g).flatMapM (ins w) else return []
+  all.filterMap fun ((g, b, at_), made) =>
+    if b ≠ block then none else
+    if made then some (at_, (w.moved g).flatMapM (ins w)) else
     let (is, e) := w.scopeOf g
     -- A declaration's function is made before anything is done: as soon as there is the scope it is made in, and those declared before it are made.
     let from_ := match is with
@@ -831,16 +836,20 @@ def With.before (w : With) (code : List Raw) (block i : Nat) : R (List Il.Ins) :
       | _ => e
     let waitsFor (r : Raw) : Bool := r.result = some from_ || r.result = some w.given || (r.op = "create.func" && order r.slot < order g)
     let at_ := if w.one.first.contains g then at_ - ((code.take at_).reverse.takeWhile (!waitsFor ·)).length else at_
-    return if at_ = i then is ++ w.makes w.held g e else []).flatten
+    some (at_, .ok (is ++ w.makes w.held g e))
+
+/-- That of one instruction -/
+def before (all : List (Nat × R (List Il.Ins))) (i : Nat) : R (List Il.Ins) := (all.filter (·.1 = i)).flatMapM (·.2)
 
 /-- Before which instruction of its first block a function makes the record for those it keeps: when the scopes that are made before any function
 is made or called are there -/
 def With.keepsAt (w : With) : R Nat := do
   let some b := w.code.blocks.head? | return 0
+  let beside := w.besideIn b.code 0
   let rec go (i last : Nat) : List Raw → R Nat
     | [] => return last
     | r :: rest => do
-      if ["create.func", "coro.start", "call.direct", "func.ref"].contains r.op || !(← w.before b.code 0 i).isEmpty then return last
+      if ["create.func", "coro.start", "call.direct", "func.ref"].contains r.op || !(← before beside i).isEmpty then return last
       go (i + 1) (if r.op = "env.create" then i + 1 else last) rest
   go 0 0 b.code
 
@@ -858,27 +867,23 @@ def waits (r : Raw) : List Raw → Bool
         (["method.def.computed", "accessor.def.computed"].contains q.op && !(q.args.take 2).contains d) || waits q rest
       else (q.isConst || q.isNew || q.op = "env.get" || q.op = "module.env.get") && waits r rest
 
-/-- The objects of the language whose methods are as they were made for good: bronze has them read-only -/
-def builtIns : List String := ["Math", "Object", "JSON", "Number", "String", "Array", "Reflect", "Symbol", "Promise", "BigInt", "Date", "Atomics",
-  "Boolean", "RegExp", "Map", "Set", "WeakMap", "WeakSet", "Function", "Proxy", "ArrayBuffer", "DataView", "Error", "Float64Array", "Float32Array",
-  "Int32Array", "Uint32Array", "Int16Array", "Uint16Array", "Int8Array", "Uint8Array", "Uint8ClampedArray", "BigInt64Array", "BigUint64Array"]
-
 /-- The method that is called on a built-in object, if nothing else is done with that: it may as well be looked up at once, where the source
 looks it up, as there is none but this one -/
 def early (r : Raw) (rest : List Raw) (code : Code) : R (Option Str) := do
   if r.op ≠ "global.get" then return none
   let some x := r.key | return none
   let some d := r.result | return none
-  if !builtIns.contains (← named x) then return none
+  if !Moves.builtIns.contains (← named x) then return none
   match code.all.filter (·.args.contains d) with
   | [q] => return if q.op = "method.call" && q.args.head? = some d && !(q.args.drop 1).contains d && rest.any (·.args.contains d) then q.key else none
   | _ => return none
 
 def With.block (w : With) (k : Nat) (start : List Il.Ins) (keepsAt : Option Nat) (b : RawBlock) : R Il.Block := do
+  let beside := w.besideIn b.code k
   let rec go (i : Nat) (out : Array Il.Ins) (waiting : List Il.Ins) (found : List (Nat × Nat)) : List Raw → R (Array Il.Ins × Il.Last)
     | [] => .ok (out, .none)
     | r :: rest => do
-      let out := out ++ (if keepsAt = some i then w.keeping else []).toArray ++ (← w.before b.code k i).toArray
+      let out := out ++ (if keepsAt = some i then w.keeping else []).toArray ++ (← before beside i).toArray
       if w.isMoved r then return ← go (i + 1) out waiting found rest
       match ← last w.free r with
       | some (more, l) => match rest with
@@ -889,33 +894,37 @@ def With.block (w : With) (k : Nat) (start : List Il.Ins) (keepsAt : Option Nat)
         if w.isClass r then
           let some d := r.result | throw "a class that is not kept"
           let some e := r.args.head? | throw "a class without a scope"
-          let get : Il.Ins := .op (w.prototypeOf d) (.host (.plain "prototype of the class")) [d]
+          let get : List Il.Ins := if w.inOrder then [] else [.op (w.prototypeOf d) (.host (.plain Moves.prototypeOfClass)) [d]]
           let keeps := (w.makes d r.slot e).drop 1
           let closure : List Il.Ins := (w.makes d r.slot e).take 1
           if ((w.program.ones[r.slot]?).bind (·.extending)) = some false then
-            return ← go (i + 1) (out ++ (closure ++ [Il.Ins.op d (.host (.plain "class")) [d]] ++ keeps ++ [get]).toArray) waiting found rest
+            return ← go (i + 1) (out ++ (closure ++ [Il.Ins.op d (.host (.plain "class")) [d]] ++ keeps ++ get).toArray) waiting found rest
           match rest with
           | q :: rest =>
             let [d', base] := q.args | throw "a class that extends nothing"
             if q.op ≠ "class.extend" || d' ≠ d then throw "a class that extends nothing"
             -- What it extends is looked at first: nothing can tell that from after the function is made.
             let looks := Il.Ins.op w.free (.host (.other "what a class extends")) [base]
-            return ← go (i + 2) (out ++ (looks :: closure ++ [Il.Ins.op d (.host (.plain "class extending")) [d, base, w.free]] ++ keeps ++ [get]).toArray) waiting found rest
+            let first := if w.inOrder then closure ++ [looks] else looks :: closure
+            return ← go (i + 2) (out ++ (first ++ [Il.Ins.op d (.host (.plain "class extending")) [d, base, w.free]] ++ keeps ++ get).toArray) waiting found rest
           | [] => throw "a class that extends nothing"
         -- The key of what is defined is made a property key before the function is made.
         if let some (how, o, k, f) ← w.computed r then
           let key : Il.Ins := if w.isKey k then .move w.free k else .op w.free .toKey [k]
           return ← go (i + 1) (out ++ ([key] ++ waiting ++ [Il.Ins.op w.free' (.host (.other how)) [o, w.free, f]]).toArray) [] found rest
         let is ← ins w r
-        if waits r rest then go (i + 1) out (waiting ++ is) found rest else
+        -- What keeps in a scope one that is not made yet waits with it.
+        let keeps := r.op = "env.set" && waiting.any fun x => (Erase.writes x).any r.args.contains
+        if !w.inOrder && (waits r rest || keeps) then go (i + 1) out (waiting ++ is) found rest else
         if let some method := ← early r rest w.code then
           let at_ := w.besides (r.result.getD 0)
-          return ← go (i + 1) (out ++ is.toArray ++ #[Il.Ins.op at_ (.host (.get method)) [r.result.getD 0]]) waiting ((r.result.getD 0, at_) :: found) rest
+          let get : List Il.Ins := if w.inOrder then [] else [.op at_ (.host (.get method)) [r.result.getD 0]]
+          return ← go (i + 1) (out ++ (is ++ get).toArray) waiting ((r.result.getD 0, at_) :: found) rest
         if r.op = "method.call" then match r.args with
           | o :: args =>
-            let (lookup, f) := match found.lookup o with
-              | some f => ([], f)
-              | none => (is.take 1, w.free)
+            let (lookup, f) := match found.lookup o, is with
+              | some f, .op _ get at_ :: _ => (if w.inOrder then [.op f get at_] else [], f)
+              | _, _ => (is.take 1, w.free)
             go (i + 1) (out ++ (lookup ++ waiting ++ [Il.Ins.op (r.result.getD w.free) (.host .call) (f :: o :: args)]).toArray) [] found rest
           | [] => throw "a call of no method"
         else go (i + 1) (out ++ is.toArray) waiting found rest
@@ -924,7 +933,7 @@ def With.block (w : With) (k : Nat) (start : List Il.Ins) (keepsAt : Option Nat)
 
 /-- A function of the program, and what it was compiled to. Two things are read in either of two ways, which say the same: whether an array
 pattern says that it closes an iterator that threw, and whether an `undefined` that ends a call by a name is one the call was written with. -/
-def Program.pair (p : Program) (i : Nat) (closing exact real : Bool := false) : R (Fn × Il.Func) := do
+def Program.pair (p : Program) (i : Nat) (closing exact real inOrder : Bool := false) : R (Fn × Il.Func) := do
   let some o := p.ones[i]? | throw "no function"
   let f ← if closing then o.closing.getD o.fn else o.fn
   let c ← o.code
@@ -933,7 +942,7 @@ def Program.pair (p : Program) (i : Nat) (closing exact real : Bool := false) : 
   let module := if o.top then c.all.findSome? fun r => if r.op = "module.env.set" then r.args.head? else none else none
   let given := module.getD (n + 1)
   let own := if (p.kept.getD i []).isEmpty then given else n + 2
-  let w : With := { real, exact, program := p, self := i, one := o, code := c, env := if c.scope then 0 else n, given, own, called := n + 6, free := n + 3, free' := n + 4, held := n + 5 }
+  let w : With := { real, inOrder, exact, program := p, self := i, one := o, code := c, env := if c.scope then 0 else n, given, own, called := n + 6, free := n + 3, free' := n + 4, held := n + 5 }
   let w := { w with second := (c.all.filterMap fun (r : Raw) => if r.op = "global.get" || w.isClass r then r.result else none).toArray }
   let start : List Il.Ins := if o.top && module.isNone then [.const w.free .undef, .envCreate given w.free 0] else []
   let keepsAt ← w.keepsAt

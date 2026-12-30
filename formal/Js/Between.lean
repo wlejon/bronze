@@ -149,7 +149,7 @@ def between : Between U Known where
   trans := .trans
   grows := Known.Le.names
   rest := Good.rest
-  now g le keeps al is _ := let ⟨l, h⟩ := g.now lay U le keeps al is; ⟨_, rfl, h, l⟩
+  now g le keeps al later _ := let ⟨l, h⟩ := g.now lay U le keeps al fun _ _ => U.is_later later; ⟨_, rfl, h, l⟩
 
 theorem got {α : Type} {xs : Array α} {i : Nat} {v : α} (h : xs[i]? = some v) : i < xs.size := by
   rcases Nat.lt_or_ge i xs.size with l | l

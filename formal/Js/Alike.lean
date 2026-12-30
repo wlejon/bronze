@@ -21,7 +21,7 @@ structure Between (U : Uniform P named) (X : Type) where
   grows : ∀ {x a b y c d}, step x a b y c d → (names x).Le (names y)
   rest : ∀ {x a b}, good x a b → U.Alike (names x) a.world.rest b.world.rest
   now : ∀ {x a b π w w'}, good x a b → (names x).Le π → (names x).Keeps π → U.Alike π w w' →
-    (∀ o i, U.Is a.world.rest o i → U.Is w o i) → (∀ o i, U.Is b.world.rest o i → U.Is w' o i) →
+    P.Later a.world.rest w → P.Later b.world.rest w' →
     ∃ y, names y = π ∧ good y (a.now w) (b.now w') ∧ step x a b y (a.now w) (b.now w')
 
 namespace Between
@@ -52,8 +52,8 @@ theorem like_run (C : B.Calls call₁ call₂) (k : Nat) : ∀ x q q', U.AlikeQ 
     | succ k ih =>
       intro x q q' h a b g r a' e
       obtain ⟨π, le, keeps, m⟩ := U.move (B.rest g) h
-      have s₁ := fun o i => U.is_move (o := o) (i := i) q (w := a.world.rest)
-      have s₂ := fun o i => U.is_move (o := o) (i := i) q' (w := b.world.rest)
+      have s₁ := (Platform.Later.refl (P := P) (w := a.world.rest)).move q
+      have s₂ := (Platform.Later.refl (P := P) (w := b.world.rest)).move q'
       simp only [Platform.run] at e
       cases m₁ : P.move q a.world.rest with
       | done r₁ w =>
@@ -108,7 +108,7 @@ theorem like_does (y : String) {x : X} {args args' : List Value} (h : (B.names x
   intro a b g r a' e
   cases e
   obtain ⟨π, le, keeps, v, w⟩ := U.plain y (B.rest g) h
-  obtain ⟨z, rfl, g', s⟩ := B.now g le keeps w (fun _ _ => U.is_plain y args) (fun _ _ => U.is_plain y args')
+  obtain ⟨z, rfl, g', s⟩ := B.now g le keeps w (.plain y args .refl) (.plain y args' .refl)
   exact ⟨z, .ok _, _, 0, fun _ _ => rfl, v, g', s⟩
 
 /-- The two as hosts, each with calls of its own. How they run a function's code by its name does not matter here. -/
@@ -132,7 +132,7 @@ theorem like_host (C : B.Calls call₁ call₂) (code₁ : Platform.CodeOf W) (c
     intro a b g r a' e
     cases e
     obtain ⟨π, le, keeps, v, w⟩ := U.error kind m (B.rest g)
-    obtain ⟨z, rfl, g', s⟩ := B.now g le keeps w (fun _ _ => U.is_error kind m) (fun _ _ => U.is_error kind m)
+    obtain ⟨z, rfl, g', s⟩ := B.now g le keeps w (.error kind m .refl) (.error kind m .refl)
     exact ⟨z, .thr _, _, 0, fun _ _ => rfl, v, g', s⟩
   perform x op args args' n h := by
     cases op

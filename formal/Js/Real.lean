@@ -48,6 +48,26 @@ theorem codeOf_succ {S : Type} (code : Nat → Option (Coded S)) (n g : Nat) (sc
 
 end Platform
 
+/-- What the platform has after a step -/
+def Move.world {Q : Type} : Move W Q → W
+  | .done _ w | .on _ w | .call _ _ _ w _ => w
+
+/-- `w'` is what the platform may have some time after it had `w`, by whatever it does. -/
+inductive Platform.Later (P : Platform W) (w : W) : W → Prop
+  | refl : P.Later w w
+  | move {w'} (q : P.Q) : P.Later w w' → P.Later w (P.move q w').world
+  | error {w'} (k : ErrorKind) (m : String) : P.Later w w' → P.Later w (P.error k m w').2
+  | plain {w'} (x : String) (args : List Value) : P.Later w w' → P.Later w (P.plain x args w').2
+  | function {w'} (i c : Nat) : P.Later w w' → P.Later w (P.function i c w').2
+
+theorem Platform.Later.trans {P : Platform W} {u v w : W} (a : P.Later u v) (b : P.Later v w) : P.Later u w := by
+  induction b with
+  | refl => exact a
+  | move q _ h => exact .move q h
+  | error k m _ h => exact .error k m h
+  | plain x args _ h => exact .plain x args h
+  | function i c _ h => exact .function i c h
+
 /-- Which object, and which function that was made, of one program is which of another -/
 structure Names where
   ren : Renaming
@@ -109,5 +129,13 @@ structure Uniform (P : Platform W) (named : Nat → Prop) where
   /-- A call of it is a call of the function, and nothing else. -/
   call : ∀ {w o i} (this : Value) (args : List Value), Is w o i → ∃ k,
     P.move (P.ask (.perform .call (.obj o true :: this :: args))) w = .call i this args w k ∧ ∀ r w, P.move (k r) w = .done r w
+
+theorem Uniform.is_later {P : Platform W} {named : Nat → Prop} (U : Uniform P named) {w w' : W} {o i : Nat} (l : P.Later w w') (h : U.Is w o i) : U.Is w' o i := by
+  induction l with
+  | refl => exact h
+  | @move w' q _ h => have := U.is_move q h; cases e : P.move q w' <;> (rw [e] at this; exact this)
+  | error k m _ h => exact U.is_error k m h
+  | plain x args _ h => exact U.is_plain x args h
+  | function i c _ h => exact U.is_function i c h
 
 end Js

@@ -1,15 +1,20 @@
 /-
 Which functions Read.lean reads otherwise than one instruction after the other,
 each for what it does itself, and by which of its rules. Every rule says that
-nothing can tell the difference, and but for two (`byName`) no proof here is of
-that: so these are the functions of which more is trusted than what an
-instruction does.
+nothing can tell the difference. Of some that is proved (`byName`, `byMoves`),
+where the second and the third checker accept the function. Of the others no
+proof here is: so the functions read by them are those of which more is trusted
+than what an instruction does.
 -/
 import Js.Read
 namespace Js.Read
 
 /-- Two rules that are proved, and not trusted, of a program each function of which `Erase.erases` accepts (Literal.lean) -/
 def byName : List String := ["a function called by its name is one that was made", "a function that compiled code has no object of is made"]
+
+/-- Those that are proved, and not trusted, of a function that `Moves.follows` accepts (InOrder.lean) -/
+def byMoves : List String := ["something new is made after the method it is for is looked up", "a method of a built-in object is looked up when that is",
+  "what a class extends is looked at before its function is made", "the prototype of a class is read once", "the key of a method is made one before the function"]
 
 /-- The rules by which the function `i` is read -/
 def Program.rules (p : Program) (i : Nat) (closing exact : Bool) : List String := Id.run do
@@ -29,12 +34,12 @@ def Program.rules (p : Program) (i : Nat) (closing exact : Bool) : List String :
     (byName[0], has "call.direct" || has "func.ref"),
     (byName[1], !o.unmade.isEmpty),
     ("a function declared is made later", !o.later.isEmpty),
-    ("something new is made after the method it is for is looked up", anywhere waits),
-    ("a method of a built-in object is looked up when that is", anywhere looksEarly),
-    ("what a class extends is looked at before its function is made", has "class.extend"),
-    ("the prototype of a class is read once", all.any fun r => r.op = "prop.get" && r.key = some (Str.of "prototype") &&
+    (byMoves[0], anywhere waits),
+    (byMoves[1], anywhere looksEarly),
+    (byMoves[2], has "class.extend"),
+    (byMoves[3], all.any fun r => r.op = "prop.get" && r.key = some (Str.of "prototype") &&
       all.any fun q => w.isClass q && q.result = r.args.head?),
-    ("the key of a method is made one before the function", has "method.def.computed" || has "accessor.def.computed"),
+    (byMoves[4], has "method.def.computed" || has "accessor.def.computed"),
     ("undefined arguments at the end are not passed", !exact && all.any fun r => r.op = "call.direct" && r.args.getLast?.any w.isBlank),
     ("an array of the rest is what is in it", all.any fun r => r.result.any fun d => (w.restOf d).isSome),
     ("the object of a tagged template is there", has "template.object"),

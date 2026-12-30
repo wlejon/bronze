@@ -84,5 +84,15 @@ partial def readAll (s : ByteArray) (i : Nat := 0) (out : Array Sx := #[]) : Exc
     let (x, j) ← read s i
     readAll s j (out.push x)
 
+/-- The text cut before each line that begins so -/
+def cut (s before : ByteArray) : Array ByteArray := Id.run do
+  let mut out := #[]
+  let mut start := 0
+  for i in [1:s.size] do
+    if s.get! (i - 1) == 10 && s.get! i == before.get! 0 && (s.extract i (i + before.size)) == before then
+      out := out.push (s.extract start i)
+      start := i
+  return out.push (s.extract start s.size)
+
 end Sx
 end Js

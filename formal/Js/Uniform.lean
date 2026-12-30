@@ -91,15 +91,18 @@ theorem kept {w : Array Nat} {o i j : Nat} (h : w[o]? = some i) : (w.push j)[o]?
 
 theorem newest (w : Array Nat) (j : Nat) : (w.push j)[w.size]? = some j := by simp
 
-def uniform (named : Nat → Prop) : Uniform platform named where
-  Alike := Alike
+/-- It has it all with something `more` besides, that is so of the second of two for good. -/
+def uniformWith (named : Nat → Prop) (also : Names → Array Nat → Prop) (names : ∀ {π π' w}, (∀ a b, π'.ren.obj a b ↔ π.ren.obj a b) → also π w → also π' w)
+    (grown : ∀ {π π' w} (i : Nat), (∀ a b, π'.ren.obj a b → π.ren.obj a b ∨ b = w.size) → also π w → also π' (w.push i)) : Uniform platform named where
+  Alike π w w' := Alike π w w' ∧ also π w'
   AlikeQ := AlikeQ
   Is w o i := w[o]? = some i
   grows := by
     intro π π' q q' l h
     cases q <;> cases q' <;> first | exact h.elim | exact likeAsks_grows l h | exact likeRes_grows l h
   records := by
-    intro π π' w w' l obj fn g o o' h
+    intro π π' w w' l obj fn ⟨g, s⟩
+    refine ⟨fun o o' h => ?_, names obj s⟩
     obtain ⟨i, i', e, e', f⟩ := g o o' ((obj o o').1 h)
     exact ⟨i, i', e, e', (fn i i').2 f⟩
   ask h := h
@@ -108,7 +111,7 @@ def uniform (named : Nat → Prop) : Uniform platform named where
     refine ⟨π, .refl π, keeps_refl π, ?_⟩
     cases q <;> cases q' <;> first | exact h.elim | exact ⟨h, g⟩ | skip
     next a a' =>
-    have c := called_alike g h
+    have c := called_alike g.1 h
     simp only [platform]
     cases e : called w a with
     | none => cases e' : called w' a' with
@@ -120,18 +123,19 @@ def uniform (named : Nat → Prop) : Uniform platform named where
   error := by intro π w w' _ _ g; exact ⟨π, .refl π, keeps_refl π, rfl, g⟩
   plain := by intro π w w' _ _ _ g _; exact ⟨π, .refl π, keeps_refl π, rfl, g⟩
   function := by
-    intro π w w' i i' c g _ _
+    intro π w w' i i' c ⟨g, s⟩ _ _
     have n : ∀ b, ¬π.ren.obj w.size b := fun b h => by
       obtain ⟨_, _, e, _⟩ := g _ _ h; simp at e
     have n' : ∀ a, ¬π.ren.obj a w'.size := fun a h => by
       obtain ⟨_, _, _, e, _⟩ := g _ _ h; simp at e
-    refine ⟨more π w.size w'.size i i' n n', ⟨⟨fun _ _ => .inl, fun _ _ => id⟩, fun _ _ => .inl⟩, fun _ _ => .rfl, fun _ _ => .rfl, .inr ⟨rfl, rfl⟩, ?_⟩
+    refine ⟨more π w.size w'.size i i' n n', ⟨⟨fun _ _ => .inl, fun _ _ => id⟩, fun _ _ => .inl⟩, fun _ _ => .rfl, fun _ _ => .rfl, .inr ⟨rfl, rfl⟩, ?_, grown i' (fun _ _ h => h.imp id (·.2)) s⟩
     rintro o o' (h | ⟨rfl, rfl⟩)
     · obtain ⟨j, j', e, e', f⟩ := g o o' h
       exact ⟨j, j', kept e, kept e', .inl f⟩
     · exact ⟨i, i', newest w i, newest w' i', .inr ⟨rfl, rfl⟩⟩
   unseen := by
-    intro π w w' i c g o o' h
+    intro π w w' i c ⟨g, s⟩
+    refine ⟨fun o o' h => ?_, s⟩
     obtain ⟨j, j', e, e', f⟩ := g o o' h
     exact ⟨j, j', kept e, e', f⟩
   is := by intro _ i w _; exact newest w i
@@ -148,5 +152,7 @@ def uniform (named : Nat → Prop) : Uniform platform named where
   call := by
     intro w o i this args h
     exact ⟨.done, by simp only [platform, called, h, Option.map_some], fun _ _ => rfl⟩
+
+def uniform (named : Nat → Prop) : Uniform platform named := uniformWith named (fun _ _ => True) (fun _ _ => trivial) fun _ _ _ => trivial
 
 end Js.Small

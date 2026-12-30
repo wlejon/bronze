@@ -8,8 +8,10 @@ from its source (Simple.lean). `--write <to>` writes that for bronze to read
 (Write.lean), and with `--compiled` the files are what bronze wrote out once it
 had: the compiled code in them is checked, and not what was lowered here.
 `--whole` fails unless every function there is was proved the same. `--literal`
-says of each function that the second checker (Erase.lean) does not accept where
-it stops. `--at-least-literal <n>` fails if both accept fewer.
+says of each function that the second checker (Erase.lean) or the third
+(Moves.lean) does not accept where it stops. `--at-least-literal <n>` fails if
+the first two accept fewer, and `--at-least-in-order <n>` if the first and the
+third do.
 -/
 import Js.Search
 import Js.Scopes
@@ -150,12 +152,28 @@ def readTwice (p : Read.Program) (how : Std.HashMap Nat (Bool × Bool)) : Std.Ha
   | _, _ => all
 
 /-- The functions of which it is not shown that the second reading does what the first does (Erase.lean), and what is in them -/
-def notLiteral (p : Read.Program) (how : Std.HashMap Nat (Bool × Bool)) : List (Nat × String) :=
+def notLiteral (p : Read.Program) (how : Std.HashMap Nat (Bool × Bool)) : List (Nat × Thunk String) :=
   let twice := readTwice p how
   let lay := Erase.layouts p twice
   (p.ones.toList.mergeSort fun a b => a.1 ≤ b.1).filterMap fun (i, _) => match twice[i]?, lay[i]? with
-    | some (a, b), some l => if Erase.erases (lay[·]?) l a b then none else some (i, Erase.stopsAt (lay[·]?) l a b)
-    | _, _ => some (i, "it is not covered")
+    | some (a, b), some l => if Erase.erases (lay[·]?) l a b then none else some (i, .mk fun _ => Erase.stopsAt (lay[·]?) l a b)
+    | _, _ => some (i, .pure "it is not covered")
+
+/-- The functions of which it is not shown that a reading of them does what the code does in its own order (Moves.lean), and what is in them. With
+`real` it is the reading without the objects, and else the first. Such a function stays as it is read, so it has to be accepted as that: if one is
+not, nothing is shown of the program. -/
+def notInOrder (p : Read.Program) (how : Std.HashMap Nat (Bool × Bool)) (real : Bool) : List (Nat × Thunk String) :=
+  let accepts (a b : Il.Func) : Bool := let (hid, knows) := Moves.guess a b; Moves.follows a.values hid knows a b
+  let all := (p.ones.toList.mergeSort fun a b => a.1 ≤ b.1).filterMap fun (i, _) =>
+    let (closing, exact) := how.getD i (false, false)
+    match p.pair i closing exact real, p.pair i closing exact real (inOrder := true) with
+    | .ok (_, a), .ok (_, b) => if accepts a b then none else
+        let itself := accepts a a
+        some (i, Thunk.mk fun _ => if itself then Moves.stopsAt a b else s!"not even as it is read: {Moves.stopsAt a a}", itself)
+    | _, _ => some (i, Thunk.pure "it is not covered", true)
+  match all.find? (!·.2.2) with
+  | none => all.map fun (i, why, _) => (i, why)
+  | some (i, why, _) => p.ones.toList.map fun (j, _) => (j, if i = j then why else .mk fun _ => s!"{((p.ones[i]?).map (·.name)).getD ""} of the same program is not even as it is read")
 
 def main (args : List String) : IO UInt32 := do
   let mut literal := false
@@ -172,6 +190,7 @@ def main (args : List String) : IO UInt32 := do
   let mut only : Option String := none
   let mut atLeast := 0
   let mut atLeastLiteral := 0
+  let mut atLeastInOrder := 0
   let mut rest := args
   repeat
     match rest with
@@ -186,6 +205,7 @@ def main (args : List String) : IO UInt32 := do
     | "--fn" :: x :: r => only := some x; rest := r
     | "--at-least" :: n :: r => atLeast := n.toNat?.getD 0; rest := r
     | "--at-least-literal" :: n :: r => atLeastLiteral := n.toNat?.getD 0; rest := r
+    | "--at-least-in-order" :: n :: r => atLeastInOrder := n.toNat?.getD 0; rest := r
     | x :: r => files := files.push x; rest := r
   let mut asked : Array Judged := #[]
   let mut read : Array Read.Program := #[]   -- those whose compiled code is bronze's own
@@ -193,13 +213,14 @@ def main (args : List String) : IO UInt32 := do
   let mut broken : Std.HashSet Nat := {}     -- those with a function that is not proved the same
   let mut reasons : Std.HashMap String Nat := {}
   for file in files do
-    let forms ← match Sx.readAll (← IO.FS.readBinFile file) with
-      | .ok forms => pure forms
-      | .error why => IO.eprintln s!"{file}: {why}"; return 1
-    let programs ← match programs forms with
-      | .ok programs => pure programs
-      | .error why => IO.eprintln s!"{file}: {why}"; return 1
-    for p in programs do
+    -- Each program is read by itself, so that several are at once.
+    let texts := Sx.cut (← IO.FS.readBinFile file) "(bound".toUTF8
+    let tasks : Array (Task (Except String (Array Read.Program))) := texts.map fun text => Task.spawn fun _ => do programs (← Sx.readAll text)
+    for task in tasks do
+     let ps ← match task.get with
+        | .ok ps => pure ps
+        | .error why => IO.eprintln s!"{file}: {why}"; return 1
+     for p in ps do
       if to.isSome then
         match written p with
         | .ok text => out := out ++ "(program)\n" ++ text
@@ -230,15 +251,23 @@ def main (args : List String) : IO UInt32 := do
     for a in asked do
       if let .same _ closing exact := a.verdict.get then how := how.insert a.program ((how.getD a.program {}).insert a.fn (closing, exact))
   let how' := how
-  let second := if spoil then #[] else read.zipIdx.map fun (p, k) => Task.spawn fun _ => notLiteral p (how'.getD k {})
+  let second : Array (Task (List (Nat × Thunk String))) := if spoil then #[] else read.zipIdx.map fun (p, k) => Task.spawn fun _ => notLiteral p (how'.getD k {})
+  -- By the third, of the reading that the second accepts, or else of the first
+  let third : Array (Task (List (Nat × Thunk String))) := (read.zip second).zipIdx.map fun x => x.1.2.map fun no => notInOrder x.1.1 (how'.getD x.2 {}) no.isEmpty
+  let mut moved : Std.HashSet (Nat × Nat) := {}
+  for (t, k) in third.zipIdx do
+    for (i, why) in t.get do
+      moved := moved.insert (k, i)
+      if literal then IO.println s!"{((read[k]?.bind (·.ones[i]?)).map (·.name)).getD ""}: not shown to run in its own order: {why.get}"
   let mut refused : Std.HashSet Nat := {}    -- the programs of which it does not accept every function
   let mut unlike : Std.HashSet (Nat × Nat) := {}
   for (t, k) in second.zipIdx do
     for (i, why) in t.get do
       refused := refused.insert k
       unlike := unlike.insert (k, i)
-      if literal then IO.println s!"{((read[k]?.bind (·.ones[i]?)).map (·.name)).getD ""}: not shown to run without the objects: {why}"
+      if literal then IO.println s!"{((read[k]?.bind (·.ones[i]?)).map (·.name)).getD ""}: not shown to run without the objects: {why.get}"
   let mut literals := 0
+  let mut inOrder := 0
   let mut same := 0
   let mut notCovered := 0
   let mut notShown := 0
@@ -252,7 +281,9 @@ def main (args : List String) : IO UInt32 := do
     | .same rules .. =>
       same := same + 1
       if !simple && !unlike.contains (a.program, a.fn) then literals := literals + 1
-      let rules := if simple || refused.contains a.program then rules else rules.filter fun r => !Read.byName.contains r
+      if !simple && !moved.contains (a.program, a.fn) then inOrder := inOrder + 1
+      let rules := rules.filter fun r =>
+        (refused.contains a.program || !Read.byName.contains r) && (moved.contains (a.program, a.fn) || !Read.byMoves.contains r)
       if rules.isEmpty then asIs := asIs + 1 else rearranged := rearranged.insert a.program
       for rule in rules do
         let (n, alone) := byRule.getD rule (0, 0)
@@ -282,6 +313,7 @@ def main (args : List String) : IO UInt32 := do
   if only.isNone && !spoil then IO.println s!"{seen} programs: {seen - broken.size} the same as a whole"
   if only.isNone && !spoil && !simple then
     IO.println s!"as the code runs, without an object for a function called by its name: {literals} of those functions, {seen - (broken.union refused).size} of those programs"
+    IO.println s!"with what is moved in its own place: {inOrder} of those functions"
   if spoil then IO.println s!"of {tried} compiled functions with one thing changed, {passed} are accepted"
   if whole && (seen = 0 || asked.isEmpty || same < count) then return 1
   if same < atLeast then
@@ -289,5 +321,8 @@ def main (args : List String) : IO UInt32 := do
     return 1
   if literals < atLeastLiteral then
     IO.println s!"fewer than the {atLeastLiteral} there should be by the second checker"
+    return 1
+  if inOrder < atLeastInOrder then
+    IO.println s!"fewer than the {atLeastInOrder} there should be by the third checker"
     return 1
   return 0

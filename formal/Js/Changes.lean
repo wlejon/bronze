@@ -25,6 +25,25 @@ theorem written_parent (recs : Array Rec) (a : Nat) (k : Key) (o : Option Value)
     | some r => rw [written_at e]; rfl
   · rw [written_apart n]
 
+/-- The same is written to two records of which one is the other. -/
+theorem like_write {π : Renaming} {r r' : Rec} (l : RecLike π r r') (k : Key) {o o' : Option Value}
+    (v : match o, o' with | some v, some v' => π.same v v' | none, none => True | _, _ => False) :
+    RecLike π { r with cells := writeCell r.cells k o } { r' with cells := writeCell r'.cells k o' } := by
+  refine ⟨l.1, fun k' => ?_⟩
+  simp only [cellOf_write]
+  split
+  · have := l.2 k
+    cases c₁ : cellOf r.cells k <;> cases c₂ : cellOf r'.cells k <;> rw [c₁, c₂] at this
+    · trivial
+    · exact this.elim
+    · rename_i c; obtain ⟨cv, _⟩ := c; cases cv <;> exact this.elim
+    · rename_i c c'
+      have q : c.constant = c'.constant := by
+        obtain ⟨cv, cc⟩ := c; obtain ⟨cv', cc'⟩ := c'
+        cases cv <;> cases cv' <;> first | exact this | exact this.2 | exact this.elim
+      cases o <;> cases o' <;> first | exact v.elim | exact q | exact ⟨v, q⟩
+  · exact l.2 k'
+
 /-- Both write a binding, of records that are each other's. -/
 theorem Good.write {x : Known} {a b : St W} (g : Good lay U x a b) {i j : Nat} (h : x.names.ren.rec_ i j) (k : Key) {o o' : Option Value}
     (v : match o, o' with | some v, some v' => x.names.ren.same v v' | none, none => True | _, _ => False) :
@@ -35,20 +54,7 @@ theorem Good.write {x : Known} {a b : St W} (g : Good lay U x a b) {i j : Nat} (
     · subst c
       have := (x.names.ren.one_rec h h').1 rfl
       subst this
-      refine ⟨_, _, written_at e k o, written_at e' k o', l.1, fun k' => ?_⟩
-      simp only [cellOf_write]
-      split
-      · have := l.2 k
-        cases c₁ : cellOf r.cells k <;> cases c₂ : cellOf r'.cells k <;> rw [c₁, c₂] at this
-        · trivial
-        · exact this.elim
-        · rename_i c; obtain ⟨cv, _⟩ := c; cases cv <;> exact this.elim
-        · rename_i c c'
-          have q : c.constant = c'.constant := by
-            obtain ⟨cv, cc⟩ := c; obtain ⟨cv', cc'⟩ := c'
-            cases cv <;> cases cv' <;> first | exact this | exact this.2 | exact this.elim
-          cases o <;> cases o' <;> first | exact v.elim | exact q | exact ⟨v, q⟩
-      · exact l.2 k'
+      exact ⟨_, _, written_at e k o, written_at e' k o', like_write l k v⟩
     · have c' : j ≠ j' := fun e => c ((x.names.ren.one_rec h h').2 e)
       exact ⟨r, r', by rw [← e]; exact written_apart c k o, by rw [← e']; exact written_apart c' k o', l⟩
   · obtain ⟨n, r, e, l⟩ := g.homes ω m E q
