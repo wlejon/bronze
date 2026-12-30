@@ -367,9 +367,10 @@ void Lowerer::enterFunctionEnv(const std::vector<ast::Param>& params,
     capturedNames_ = ast::getCapturedNames(body);
     // A closure in a default value sees the parameters, never the body's
     // declarations (those are another scope: `function f(g = () => late) {
-    // let late; }` reads an outer `late`).
+    // let late; }` reads an outer `late`). An arrow in one has this
+    // function's receiver, `arguments` and new.target too.
     {
-        std::unordered_set<std::string> bound;
+        std::unordered_set<std::string> bound{"this", "arguments", kNewTargetSlot};
         for (const ast::Param& p : params) {
             if (!p.name.empty()) bound.insert(p.name);
             if (p.pattern) {

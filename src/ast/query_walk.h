@@ -460,7 +460,7 @@ public:
         // An arrow's `this` is the enclosing function's receiver, so it is
         // captured like a free variable — under the one name no source binding
         // can collide with, because `this` is a keyword.
-        if (f.isArrow && usesThis(f.body)) captured.insert("this");
+        if (f.isArrow && usesThis(f.params, f.body)) captured.insert("this");
         // Its new.target is the enclosing function's the same way, under a
         // spelling no binding can have either.
         if (f.isArrow && usesNewTarget(f.params, f.body)) captured.insert("new.target");

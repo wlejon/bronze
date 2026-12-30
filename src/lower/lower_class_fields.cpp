@@ -160,9 +160,9 @@ bool Lowerer::fieldsAreAFunction(const std::vector<ast::ClassMethod>& methods, c
         });
         if (runs) return true;
     }
-    // A default that reads `this` finds the fields there, whatever they are.
-    const auto isField = [](const ast::ClassMethod& m) { return m.isField && !m.isStatic; };
-    if (!derived && std::any_of(methods.begin(), methods.end(), isField) && ast::usesThis(ctor.params, std::vector<ast::StmtPtr>{})) {
+    // A default that reads `this` finds the fields there, whatever they are, and the private methods and accessors.
+    const auto isAdded = [](const ast::ClassMethod& m) { return !m.isStatic && (m.isField || m.isPrivate()); };
+    if (!derived && std::any_of(methods.begin(), methods.end(), isAdded) && ast::usesThis(ctor.params, std::vector<ast::StmtPtr>{})) {
         return true;
     }
     if (names.empty()) return false;
