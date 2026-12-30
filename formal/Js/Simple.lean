@@ -415,15 +415,22 @@ partial def blocks : Nat → M Unit
       blocks n
 end
 
-/-- The function lowered, and what is said of the scopes around those it makes. `needs` are the names a function has from around it, those of the
-functions in it too. -/
-def lower (s : Around) (needs : Nat → List String) (f : Fn) : Except String (Il.Func × List (Nat × Around)) :=
+structure Lowered where
+  fn : Fn
+  code : Il.Func
+  made : List (Nat × Around)              -- what is said of the scopes around those it makes
+  stops : Std.HashMap Nat (J Unit)        -- where the source is at each block that is entered from more than one place
+
+/-- The function lowered. `needs` are the names a function has from around it, those of the functions in it too. -/
+def lower (s : Around) (needs : Nat → List String) (f : Fn) : Except String Lowered :=
   let n := f.params.length
   -- The top level is made in no scope.
   let st : J R := J.start f (.reg (if s.inside then 0 else n + 3)) (entryOf f (.reg 2) ((List.range n).map fun i => .reg (i + 3)))
   let first : Cur := { id := 0, body := if s.inside then #[] else #[.const (n + 3) .undef], next := n + 4, scopes := {}, joins := [] }
   match (blocks s needs f.strict 100000).run { blocks := #[default], todo := [(first, st)] } with
-  | (.ok (), w) => .ok (⟨true, List.range (n + 3), w.values, w.blocks⟩, w.made)
+  | (.ok (), w) =>
+    let stops := w.table.fold (init := {}) fun m _ ks => ks.foldl (init := m) fun m (k, b) => m.insert b (k.state.map fun _ => ())
+    .ok ⟨f, ⟨true, List.range (n + 3), w.values, w.blocks⟩, w.made, stops⟩
   | (.error why, _) => .error why
 
 /-! ## A program -/
@@ -442,11 +449,6 @@ partial def needsOf (p : Read.Program) : Std.HashMap Nat (List String) :=
     out.insert i (children.foldl (fun all k => all ++ out.getD k []) own).eraseDups
   p.ones.fold (init := {}) fun out i o => if o.maker.isNone then go i out else out
 
-structure Lowered where
-  fn : Fn
-  code : Il.Func
-  around : Around
-
 /-- The function and all in it, lowered, and why those are not that could not be -/
 partial def tree (p : Read.Program) (needs : Std.HashMap Nat (List String)) (i : Nat) (s : Around) :
     Std.HashMap Nat (Around × Except String Lowered) :=
@@ -460,6 +462,6 @@ where
       | .error why => go rest (out.insert i (s, .error why))
       | .ok f => match lower s (needs.getD · []) f with
         | .error why => go rest (out.insert i (s, .error s!"not lowered: {why}"))
-        | .ok (code, made) => go (made ++ rest) (out.insert i (s, .ok ⟨f, code, s⟩))
+        | .ok l => go (l.made ++ rest) (out.insert i (s, .ok l))
 
 end Js.Simple

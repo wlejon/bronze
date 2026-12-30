@@ -110,7 +110,7 @@ def simply (p : Read.Program) : List (String × Task Verdict) :=
   (p.ones.toList.mergeSort fun a b => a.1 ≤ b.1).map fun (i, o) => (o.name, Task.spawn fun _ => match all[i]? with
     | none => .notCovered "in a function that is not lowered"
     | some (_, .error why) => .notCovered why
-    | some (s, .ok l) => match Search.shownSame (spec[·]?) l.fn l.code s with
+    | some (s, .ok l) => match Search.shownSame (spec[·]?) l.fn l.code s l.stops with
       | .ok () => .same []
       | .error why => .notShown why)
 

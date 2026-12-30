@@ -19,7 +19,7 @@ inductive Act where
   | both                                  -- an operation both ask for, or the end
   | made                                  -- a function both make
   | plain                                 -- what both have done at once, so that no function that was made runs meanwhile
-  | publish                               -- the functions that were made are out in the world from here on
+  | publish (more : List Entry)           -- the functions that were made are out in the world from here on, and these bindings are shared
   | reveal (i : Nat)                      -- whether the binding, of those of which it is not known, has a value, both ways
   | cover (i : Nat) (θ : Array T)         -- a pair of the table
   | stop
@@ -79,7 +79,7 @@ def explore (spec : Nat → Option Around) (m₁ : Machine T (J T)) (m₂ : Mach
         explore spec m₁ m₂ tab policy n true true
           { c with K := c.K.push anyTag, a := ⟨m₁.deliver s (.sym c.K.size), c.a.store⟩, b := ⟨m₂.deliver s' (.sym c.K.size), c.b.store⟩ }
       | _, _ => false
-    | .publish => match c.published spec with
+    | .publish more => match c.published spec more with
       | some d => explore spec m₁ m₂ tab policy n p₁ p₂ d
       | none => false
     | .reveal i => match (c.front i).revealed with

@@ -221,6 +221,28 @@ where
       | some (i, j) => entries (go (.sym i) (.sym j) θ) n
       | none => θ
 
+/-- What is shared in the first of two pairs and in the second is not yet, though both sides know it there and agree: a function that reaches it
+was made on the way to the one and not on that to the other. -/
+def toShare (e c : Conf) (θ : Array T) : List Entry :=
+  if !c.pending.isEmpty || !c.synced then [] else
+  let at_ (p : Nat × Key) : Option (Nat × Key) := match θ[p.1]? with
+    | some (.sym i) => some (i, p.2)
+    | _ => none
+  e.shared.filterMap fun x => do
+    if x.outer then none else
+    let left ← at_ x.left
+    let right ← match x.right with
+      | none => some none
+      | some p => (at_ p).map some
+    if (c.shared ++ c.unsure).any fun y => y.left = left || (right.isSome && y.right = right) then none else
+    let y : Entry := ⟨left, right, x.flags, false, none⟩
+    if c.agrees y then some y else none
+
+/-- The second of two pairs with all of that shared -/
+def shareAs (e c : Conf) : Conf := match toShare e c (matching e c) with
+  | [] => c
+  | more => (c.published (fun _ => none) more).getD c
+
 /-! ## A pair that two are cases of -/
 
 structure Join where
@@ -370,6 +392,8 @@ structure Places where
   heads : Array Bool      -- the blocks a loop goes back to
   joins : Array Bool      -- and those entered from more than one place
   live : Array (Std.HashSet Nat)   -- the values that are of use yet where a block begins
+  /-- If it is known, where the source is when a block begins that is entered from more than one place. The two meet there and nowhere else. -/
+  stops : Std.HashMap Nat (J Unit) := {}
 
 /-- The values an instruction goes by, and the one it makes -/
 def usedBy : Il.Ins → List Nat × Option Nat
@@ -394,14 +418,22 @@ partial def liveOf (f : Il.Func) : Array (Std.HashSet Nat) :=
         | .same a a' => {a, a'}))
       | .ret a | .thr a => {a}
       | .none => {}
-    let s := b.body.foldr (init := out) fun x s =>
+    -- What the handler goes by is of use from where something may throw.
+    let orThrown (s : Std.HashSet Nat) : Std.HashSet Nat := match b.handler with
+      | some h => (of h).fold (·.insert ·) s
+      | none => s
+    let out := match b.last with
+      | .thr _ => orThrown out
+      | _ => out
+    b.body.foldr (init := out) fun x s =>
       let (uses, d) := usedBy x
-      uses.foldl (·.insert ·) (match d with
+      let s := match d with
         | some d => s.erase d
-        | none => s)
-    match b.handler with
-    | some h => (of h).fold (·.insert ·) s
-    | none => s
+        | none => s
+      let s := match x with
+        | .op .. | .envGet .. => orThrown s
+        | _ => s
+      uses.foldl (·.insert ·) s
   let rec go (n : Nat) (live : Array (Std.HashSet Nat)) : Array (Std.HashSet Nat) :=
     let (live, more) := (List.range f.blocks.size).foldr (init := (live, false)) fun b (live, more) => match f.blocks[b]? with
       | none => (live, more)
@@ -432,7 +464,7 @@ partial def placesOf (f : Il.Func) : Places :=
   let n := f.blocks.size
   let heads := (go 0 (Array.replicate n 0, Array.replicate n false)).2
   let counts := f.blocks.foldl (fun c b => (ways b).foldl (fun c t => c.modify t (· + 1)) c) (Array.replicate n 0)
-  ⟨heads, counts.map (· > 1), liveOf f⟩
+  { heads, joins := counts.map (· > 1), live := liveOf f }
 
 /-- The pair with nothing said of the values that are of no use any more. A record one of them still has would else be two that may be one. -/
 def loosened (at_ : Places) (c : Conf) : Conf :=
@@ -474,8 +506,11 @@ def plan (strict : Bool) (il : Il.Func) (at_ : Places) (merge p₁ p₂ : Bool) 
     | _ => false
   let headB := first && at_.heads.getD c.b.state.block false
   let joinB := first && merge && at_.joins.getD c.b.state.block false
-  let out (p : Plan) : Plan := if c.pending.isEmpty then p else .act .publish
-  if a == .goes && !headA then .act .left
+  let out (p : Plan) : Plan := if c.pending.isEmpty then p else .act (.publish [])
+  let stop := if first then at_.stops[c.b.state.block]? else none
+  if at_.stops.size > 0 && stop.isNone && b == .goes then .act .right
+  else if stop.any fun key => p₁ && key.stack.length == c.a.state.stack.length && decide (key = c.a.state.map fun _ => ()) then out .meet
+  else if a == .goes && (!headA || at_.stops.size > 0) then .act .left
   -- Not where the source is at a loop already: that is where the two are to meet, a step further.
   else if joinB && !headB && p₁ && !headA then out .meet
   else if b == .goes && !headB then .act .right
@@ -504,7 +539,9 @@ def shown {S : Type} (m : Machine T S) (s : S) : String :=
   | .test .. => "a condition"
   | .ret v => s!"the result {repr v}"
   | .thr v => s!"the throw of {repr v}"
-  | .find .. | .get .. | .set .. | .init .. | .parent .. | .copy .. | .alloc .. | .blank .. => "a variable that is not known"
+  | .find _ k .. => s!"a variable that is not known, looking for {repr k}"
+  | .get a k .. | .set a k .. | .init a k .. | .blank a k .. => s!"a variable that is not known, {repr k} of {repr a}"
+  | .parent a _ | .copy a _ | .alloc a .. => s!"a scope that is not known, {repr a}"
   | .stuck => "something not covered"
   | .next _ => "a step"
 
@@ -534,11 +571,14 @@ def meet (at_ : Places) (c : Conf) : F Unit := do
   for i in places do
     let some e := s.table[i]? | continue
     if e.conf.covers (matching e.conf c) c then return
+    let d := shareAs e.conf c
+    if e.conf.covers (matching e.conf d) d then return
   let c := loosened at_ c
   for i in places do
     let some e := s.table[i]? | continue
     if e.widened > 60 then throw "a loop whose states do not settle"
-    if let some g := general e.conf c then
+    let c := shareAs e.conf c
+    if let some g := general (shareAs c e.conf) c then
       if !g.covers (matching g c) c then throw "a pair of states that is no case of the one made from it"
       let table := s.table.set! i { e with conf := g, widened := e.widened + 1 }
       if head e.block && table.any (fun r => r.block ≠ 0 && !head r.block) then
@@ -547,7 +587,7 @@ def meet (at_ : Places) (c : Conf) : F Unit := do
         throw again
       keep { s with table, todo := if s.todo.contains i then s.todo else i :: s.todo }
       return
-  if s.table.size > 400 then throw "too many places"
+  if s.table.size > max 400 at_.stops.size then throw "too many places"
   let t := tidy c
   keep { s with table := s.table.push { key, block := c.b.state.block, conf := t }, todo := s.table.size :: s.todo }
 
@@ -637,7 +677,7 @@ partial def visit (spec : Nat → Option Around) (strict : Bool) (il : Il.Func) 
         on true true { c with
           K := c.K.push anyTag, a := ⟨m₁.deliver s (.sym c.K.size), c.a.store⟩, b := ⟨m₂.deliver s' (.sym c.K.size), c.b.store⟩ }
       | _, _ => differ
-    | .publish => match c.published spec with
+    | .publish more => match c.published spec more with
       | some d => on p₁ p₂ d
       | none => throw (notPublished spec c)
     | .reveal i => match (c.front i).revealed with
@@ -663,30 +703,39 @@ def policy (strict : Bool) (il : Il.Func) (at_ : Places) (merge : Bool) (table :
   | .act a => a
   | .meet =>
     let key := keyOf c
-    let found := (List.range table.size).findSome? fun i => do
+    let places := (List.range table.size).filterMap fun i => do
       let e ← table[i]?
-      if i ≠ 0 && e.block == c.b.state.block && decide (e.key = key) then
-        let θ := matching e.conf c
-        if e.conf.covers θ c then some (Act.cover i θ) else none
-      else none
-    found.getD .stop
+      if i ≠ 0 && e.block == c.b.state.block && decide (e.key = key) then some (i, e.conf) else none
+    let found := places.findSome? fun (i, e) =>
+      let θ := matching e c
+      if e.covers θ c then some (Act.cover i θ) else none
+    let shared := fun (_ : Unit) => places.findSome? fun (_, e) =>
+      let d := shareAs e c
+      if e.covers (matching e d) d then some (Act.publish (toShare e c (matching e c))) else none
+    (found <|> shared ()).getD .stop
 
 structure Found where
   table : Array Conf
   policy : Policy
   fuel : Nat
 
-def search (spec : Nat → Option Around) (f : Fn) (il : Il.Func) (s : Around) (merge : Bool) (steps : Nat) (fine : Bool := false) : Except String Found :=
-  let at_ := placesOf il
+def search (spec : Nat → Option Around) (f : Fn) (il : Il.Func) (s : Around) (merge : Bool) (steps : Nat) (fine : Bool := false)
+    (stops : Std.HashMap Nat (J Unit) := {}) : Except String Found :=
+  let at_ := { placesOf il with stops }
   let c := beginning f il s
   let first : Row := { key := keyOf c, block := 0, conf := c }
   match (fill spec f.strict il at_ merge).run { table := #[first], todo := [0], left := steps, fine } with
   | (.ok (), s) => .ok ⟨s.table.map (·.conf), policy f.strict il at_ merge s.table, 10000000⟩
   | (.error why, _) => .error why
 
-/-- Whether the function is accepted, with a table found for it -/
-def shownSame (spec : Nat → Option Around) (f : Fn) (il : Il.Func) (s : Around) : Except String Unit := do
-  let tries := match search spec f il s false 4000 with
+/-- Whether the function is accepted, with a table found for it. `stops` is as in `Places`, and nothing if that is not known. -/
+def shownSame (spec : Nat → Option Around) (f : Fn) (il : Il.Func) (s : Around) (stops : Std.HashMap Nat (J Unit) := {}) : Except String Unit := do
+  let one (_ : Unit) : Except String Found := match search spec f il s false 4000 with
+    | .ok t => .ok t
+    | .error why => if stops.isEmpty then .error why else match search spec f il s true 1000000 false stops with
+      | .ok t => .ok t
+      | .error _ => .error why
+  let tries := match one () with
     | .ok t => .ok t
     | .error first =>
       if first ≠ "too many ways through it" then .error first else match search spec f il s true 1000000 with
@@ -697,7 +746,8 @@ def shownSame (spec : Nat → Option Around) (f : Fn) (il : Il.Func) (s : Around
   let t ← tries
   if accept spec f il s t.table t.policy t.fuel then .ok () else .error "the table that was found is not accepted"
 
-theorem shownSame_accepted {spec : Nat → Option Around} {f : Fn} {il : Il.Func} {s : Around} (ok : shownSame spec f il s = .ok ()) :
+theorem shownSame_accepted {spec : Nat → Option Around} {f : Fn} {il : Il.Func} {s : Around} {stops : Std.HashMap Nat (J Unit)}
+    (ok : shownSame spec f il s stops = .ok ()) :
     ∃ tab policy fuel, accept spec f il s tab policy fuel = true := by
   unfold shownSame at ok
   simp only [bind, Except.bind] at ok

@@ -284,9 +284,38 @@ def Conf.publishes (c : Conf) (spec : Nat → Option Around) : List Pending → 
       else none
     | none => none
 
-/-- The pair once they are -/
-def Conf.published (c : Conf) (spec : Nat → Option Around) : Option Conf :=
-  if c.synced then (c.publishes spec c.pending c.shared).map fun sh =>
+/-- The shared bindings with each of these. Both sides have to know them: no function has to reach them yet. -/
+def Conf.addsAll (c : Conf) : List Entry → List Entry → Option (List Entry)
+  | [], sh => some sh
+  | e :: rest, sh => if c.agrees e then (c.adds sh e).bind (c.addsAll rest) else none
+
+theorem addsAll_ok {ρ : Valuation} {c : Conf} {w₁ w₂ : St W} (a : StoreOk ρ c.a.store w₁.records) (b : StoreOk ρ c.b.store w₂.records) :
+    ∀ {more : List Entry} {β : List Link} {sh sh' : List Entry}, Sharing spec β₀ z₁ z₂ ρ c w₁ w₂ β sh → c.addsAll more sh = some sh' →
+      ∃ β', Sharing spec β₀ z₁ z₂ ρ c w₁ w₂ β' sh' := by
+  have there : ∀ {store : List SRec} {recs : Array Rec} {p : Nat × Key} {v : Cell T}, StoreOk ρ store recs → valueOf store p = some v →
+      ∃ x, ρ p.1 = .record x := by
+    intro store recs p v ok e
+    obtain ⟨r, m, ei, _⟩ := valueOf_rec e
+    obtain ⟨x, _, o⟩ := ok.each r m
+    exact ⟨x, by rw [← ei]; exact o.id⟩
+  intro more
+  induction more with
+  | nil => intro β sh sh' h s; cases s; exact ⟨β, h⟩
+  | cons e rest ih =>
+    intro β sh sh' h s
+    simp only [Conf.addsAll] at s
+    split at s
+    · next ag =>
+      obtain ⟨sh₁, ad, s⟩ := Option.bind_eq_some_iff.1 s
+      obtain ⟨p, ep⟩ := agrees_known ag
+      obtain ⟨x, ex⟩ := there a ep
+      obtain ⟨β₁, h₁, _⟩ := adds_ok h a b ex (fun q eq => by obtain ⟨v, ev⟩ := agrees_right ag eq; exact there b ev) ad
+      exact ih h₁ s
+    · cases s
+
+/-- The pair once they are, and `more` is shared besides -/
+def Conf.published (c : Conf) (spec : Nat → Option Around) (more : List Entry := []) : Option Conf :=
+  if c.synced then ((c.addsAll more c.shared).bind (c.publishes spec c.pending)).map fun sh =>
     { c with shared := sh.map (fun e => { e with was := (valueOf c.a.store e.left).bind (·.value) }), pending := [] }
   else none
 
@@ -363,15 +392,16 @@ theorem publishes_ok {ρ : Valuation} {c : Conf} : ∀ {ps : List Pending} {w₁
       · cases e
     · cases e
 
-theorem published_ok (hz : ∀ k ∈ β₀, k.left.1 < z₁.size) {ρ : Valuation} {c c' : Conf} {w₁ w₂ : St W} {β : List Link} {u₁ u₂ : St W} {own₁ own₂ : Loc → Prop}
+theorem published_ok (hz : ∀ k ∈ β₀, k.left.1 < z₁.size) {ρ : Valuation} {c c' : Conf} {more : List Entry} {w₁ w₂ : St W} {β : List Link} {u₁ u₂ : St W} {own₁ own₂ : Loc → Prop}
     (held : Held spec β₀ z₁ z₂ ρ c w₁ w₂ β u₁ u₂ own₁ own₂) (ids : IdsOk c)
-    (a : ∀ ρ', Agree c.K.size ρ ρ' → StoreOk ρ' c.a.store w₁.records) (b : StoreOk ρ c.b.store w₂.records) (p : c.published spec = some c') :
+    (a : ∀ ρ', Agree c.K.size ρ ρ' → StoreOk ρ' c.a.store w₁.records) (b : StoreOk ρ c.b.store w₂.records) (p : c.published spec more = some c') :
     (c'.K = c.K ∧ c'.facts = c.facts ∧ c'.a = c.a ∧ c'.b = c.b) ∧ IdsOk c' ∧
       ∃ β u₁ u₂ own₁ own₂, ∀ ρ', Agree c'.K.size ρ ρ' → Held spec β₀ z₁ z₂ ρ' c' w₁ w₂ β u₁ u₂ own₁ own₂ := by
   unfold Conf.published at p
   split at p
   · next syn =>
     obtain ⟨sh, es, rfl⟩ := Option.map_eq_some_iff.1 p
+    obtain ⟨sh₀, em, es⟩ := Option.bind_eq_some_iff.1 es
     have a₀ := a ρ (.refl _ _)
     -- the state there would be had none of them been made
     let y₁ : St W := ⟨w₁.records, ⟨u₁.world.made, w₁.world.rest⟩⟩
@@ -386,6 +416,7 @@ theorem published_ok (hz : ∀ k ∈ β₀, k.left.1 < z₁.size) {ρ : Valuatio
         exact ⟨syn' e me, ids.shared e me, k, mk, i, no, fun o => (yes o).1⟩
       · obtain ⟨k, mk, i, n₁, n₂⟩ := held.unsure e me
         exact ⟨k, mk, i, fun x => n₁ (held.mine₁ _ x), fun q h x => n₂ q h (held.mine₂ _ x)⟩
+    obtain ⟨_, start⟩ := addsAll_ok (w₁ := y₁) (w₂ := y₂) a₀ b start em
     obtain ⟨β', sh'⟩ := publishes_ok (w₁ := y₁) (w₂ := y₂) (x₁ := w₁) (x₂ := w₂) a₀ b start es rfl rfl held.world₁ held.world₂ rfl rfl
     have grow : c.K.size ≤ c.K.size := Nat.le_refl _
     have ag : Agree c.K.size ρ ρ := .refl _ _
