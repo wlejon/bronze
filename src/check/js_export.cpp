@@ -919,12 +919,20 @@ std::string exportFunctions(const ast::Module& source, const il::Module& compile
                                  (!extends ? "plain " : *extends ? "extending " : "class ") +
                                  text(fn.isEntryPoint ? "the top level" : fn.displayName.empty() ? fn.name : fn.displayName);
         const std::string tail = "\n " + outside(*needs[index]) + "\n " + unmade + ")\n " + later + "))\n";
-        const std::optional<uint32_t> body = fn.isEntryPoint ? std::nullopt : startedBy(fn);
-        const std::string ofBody = body ? std::to_string(*body) + " " + std::to_string(index) + " plain " + text((fn.displayName.empty() ? fn.name : fn.displayName) + ", its body") : "";
+        bool hasBody = false;
+        uint32_t bodyIndex = 0;
+        if (!fn.isEntryPoint) {
+            if (const std::optional<uint32_t> started = startedBy(fn)) {
+                hasBody = true;
+                bodyIndex = *started;
+            }
+        }
+        const std::string ofBody = hasBody ? std::to_string(bodyIndex) + " " + std::to_string(index) + " plain " + text((fn.displayName.empty() ? fn.name : fn.displayName) + ", its body") : "";
         try {
-            const il::Function& its_ = body ? lowered.functions.at(*body) : fn;
-            const std::optional<size_t> counted = its_.argumentsIsCount ? std::optional(its_.params.size() - its_.firstSourceParam()) : std::nullopt;
-            Source writes(facts.consoleKept && !facts.bound.contains("console"), facts.bound, {}, counted);
+            const il::Function& its_ = hasBody ? lowered.functions.at(bodyIndex) : fn;
+            const bool hasCounted = its_.argumentsIsCount;
+            const size_t countedVal = hasCounted ? (its_.params.size() - its_.firstSourceParam()) : 0;
+            Source writes(facts.consoleKept && !facts.bound.contains("console"), facts.bound, {}, hasCounted ? std::optional<size_t>(countedVal) : std::nullopt);
             if (fn.needsArguments || its_.needsArguments) writes.takesArguments();
             std::string its;
             js_il_detail::JsFunction js;
@@ -951,10 +959,9 @@ std::string exportFunctions(const ast::Module& source, const il::Module& compile
             // One that can stop is two functions: one that a call runs, which starts the other, its body, with what it is given.
             // (starts <kind> <`this` if it gives that on, else `none`> <how many parameters> <the body's function>)
             if (js.isAsync || js.isGenerator) {
-                if (!body) throw NotWritten{"a generator or an async function without a body of its own"};
-                const uint32_t bodyIndex = body.value_or(0);
+                if (!hasBody) throw NotWritten{"a generator or an async function without a body of its own"};
                 const std::string of = !js.isGenerator ? "async " : js.isAsync ? "async-generator " : "generator ";
-                const std::string starts = "\n (starts " + of + (writes.givenThis() ? "this " : "none ") + std::to_string(writes.givenArguments() ? 1 + counted.value_or(js.params->size()) : js.params->size()) + " " + std::to_string(bodyIndex) +
+                const std::string starts = "\n (starts " + of + (writes.givenThis() ? "this " : "none ") + std::to_string(writes.givenArguments() ? 1 + (hasCounted ? countedVal : js.params->size()) : js.params->size()) + " " + std::to_string(bodyIndex) +
                                            ")\n " + compiled(lowered, fn) + "\n " + outside(*needs[index]) + "\n () ())\n";
                 const std::string runs = "\n (coroutine " + of + its + ")\n " + compiled(lowered, lowered.functions.at(bodyIndex)) + tail;
                 out += "(function " + head + starts + "(function " + ofBody + runs;
@@ -963,7 +970,7 @@ std::string exportFunctions(const ast::Module& source, const il::Module& compile
             out += "(function " + head + "\n " + its + "\n " + compiled(lowered, fn) + tail;
         } catch (const NotWritten& n) {
             out += "(skipped " + head + " " + text(n.why) + tail;
-            if (body) out += "(skipped " + ofBody + " " + text(n.why) + tail;
+            if (hasBody) out += "(skipped " + ofBody + " " + text(n.why) + tail;
         }
     }
     return out;
