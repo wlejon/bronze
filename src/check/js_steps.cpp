@@ -97,6 +97,18 @@ private:
         }
     }
 
+    static bool isInert(const ast::Expr* e) {
+        if (const auto* list = dynamic_cast<const ast::ArrayLit*>(e)) {
+            return std::all_of(list->elements.begin(), list->elements.end(), [](const ast::ExprPtr& x) { return isInert(x.get()); });
+        }
+        return !e || dynamic_cast<const ast::NumberLit*>(e) || dynamic_cast<const ast::StringLit*>(e) || dynamic_cast<const ast::BoolLit*>(e) ||
+               dynamic_cast<const ast::NullLit*>(e) || dynamic_cast<const ast::UndefinedLit*>(e);
+    }
+    // Whether giving an object those of a class runs no code
+    static bool areInert(const std::vector<ast::ClassMethod>& elements) {
+        return std::all_of(elements.begin(), elements.end(), [](const ast::ClassMethod& m) { return !m.isField || m.isStatic || (!m.keyExpr && isInert(m.init.get())); });
+    }
+
     // 10.2.11 FunctionDeclarationInstantiation.
     void enter() {
         bool plain = true;
@@ -114,6 +126,10 @@ private:
         const bool hasList = !source_.isArrow && !source_.isTop && ast::usesArguments(*source_.params, *source_.body);
         if (hasList) names.push_back("arguments");
         const std::vector<std::string> params = names;
+        // Whether nothing can tell that the elements of a new object are there only after the parameters are bound,
+        // as they are compiled: making them runs no code, and what binds the parameters has no `this`.
+        const bool unseen = !plain && source_.constructs == Source::OfBase && !source_.classes.empty() && areInert(*source_.classes.back()) &&
+                            !ast::usesThis(*source_.params, std::vector<ast::StmtPtr>{});
         // `this` is a binding of the function's scope (9.1.1.3), which an arrow has none of.
         if (!source_.isArrow) {
             scope_ = record({"this", "new.target"}, {true, true});
@@ -121,7 +137,7 @@ private:
             // A derived constructor's has no value until `super()` returns one.
             if (source_.constructs != Source::OfDerived) initialize("this", out_.self);
             // 10.2.2 step 6: before the parameters are bound.
-            if (source_.constructs == Source::OfBase) instanceElements(out_.self);
+            if (source_.constructs == Source::OfBase && !unseen) instanceElements(out_.self);
         }
         std::vector<std::string> vars = ast::getHoistedVarDeclarations(*source_.body);
         if (plain) {
@@ -151,6 +167,7 @@ private:
             if (p.pattern) pattern(*p.pattern, value, Into::New);
             else initialize(p.name, value);
         }
+        if (unseen) instanceElements(out_.self);
         // With a default or a pattern among them the parameters are a scope of their own, and
         // a `var` of the body with a parameter's name starts as that is.
         if (!plain && !vars.empty()) {

@@ -217,6 +217,26 @@ TEST_CASE("compared with the source: a number a function has for a constant is t
     CHECK(!same());
 }
 
+TEST_CASE("compared with the source: a constant is the one of the scope around, where others have its name") {
+    // `dt / 2` of the first is what the second has as `dt`.
+    allTheirOwn(R"(
+function first(use) {
+    const dt = 1 / 60;
+    const step = () => { use(dt / 2); use(dt / 2); };
+    step();
+    return step;
+}
+function second(use) {
+    const dt = 1 / 120, rows = [];
+    const run = (n) => { for (let i = 0; i < n; i++) use(dt); rows.push(n); };
+    run(2);
+    return run;
+}
+first(String);
+second(String);
+)", 4);
+}
+
 TEST_CASE("compared with the source: what it does not walk is said to be not covered") {
     const Compiled c = compile(
         "function kept(a) { return eval(a); }\n"

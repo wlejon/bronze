@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <optional>
+#include <utility>
 
 namespace bronze::check::js_compare {
 
@@ -13,15 +14,17 @@ namespace {
 
 class Numbers final : public ast::detail::IdentVisitor {
 public:
-    explicit Numbers(SourceFacts& facts) : out_(facts.numbers), named_(facts.named), forwards_(facts.forwards) {}
+    Numbers(SourceFacts& facts, const Body& top) : out_(facts.numbers), named_(facts.named), forwards_(facts.forwards), body_(&top) { out_[body_]; }
     bool cacheableIdentWalk() const noexcept override { return false; }
     using ast::detail::IdentVisitor::visit;
+    void visit(const ast::FunctionExpr& f) override { in(f); }
+    void visit(const ast::FunctionDecl& f) override { in(f); }
     void visit(const ast::VarDecl& v) override {
         if (dynamic_cast<const ast::FunctionExpr*>(v.init.get())) named_[v.init.get()] = v.name;
         if (v.isConst && !v.pattern && v.init) {
             if (const auto n = of(*v.init)) {
-                out_[v.name].insert(*n);
-                last_[v.name] = *n;
+                out_[body_].of[v.name].insert(*n);
+                out_[body_].last[v.name] = *n;
             }
         }
         ast::detail::IdentVisitor::visit(v);
@@ -38,11 +41,22 @@ public:
     }
 
 private:
+    template <class Function>
+    void in(const Function& f) {
+        const Body* const outer = std::exchange(body_, &f.body);
+        out_[body_].outer = outer;
+        ast::detail::IdentVisitor::visit(f);
+        body_ = outer;
+    }
     std::optional<double> of(const ast::Expr& e) const {
         if (const auto* n = dynamic_cast<const ast::NumberLit*>(&e)) return n->value;
         if (const auto* n = dynamic_cast<const ast::Ident*>(&e)) {
-            const auto at = last_.find(n->name);
-            return at == last_.end() ? std::nullopt : std::optional(at->second);
+            for (const Body* b = body_; b;) {
+                const SourceFacts::Numbers& here = out_.at(b);
+                if (const auto at = here.last.find(n->name); at != here.last.end()) return at->second;
+                b = here.outer;
+            }
+            return std::nullopt;
         }
         if (const auto* u = dynamic_cast<const ast::Unary*>(&e); u && u->op == ast::UnaryOp::Negate) {
             const auto n = of(*u->operand);
@@ -61,10 +75,10 @@ private:
             default: return std::nullopt;
         }
     }
-    std::map<std::string, std::set<double>>& out_;
+    std::map<const Body*, SourceFacts::Numbers>& out_;
     std::map<const ast::Node*, std::string>& named_;
     std::set<std::pair<std::string, std::string>>& forwards_;
-    std::map<std::string, double> last_;
+    const Body* body_;  // the function that is walked, or the top level
 };
 
 // Which classes each function is in, for its private names. A class's heritage is outside of it.
@@ -126,11 +140,20 @@ private:
 
 }  // namespace
 
+const std::set<double>* SourceFacts::numbersAround(const Body* body, const std::string& name) const {
+    for (auto at = numbers.find(body); at != numbers.end() && at->second.outer;) {
+        at = numbers.find(at->second.outer);
+        if (at == numbers.end()) break;
+        if (const auto of = at->second.of.find(name); of != at->second.of.end()) return &of->second;
+    }
+    return nullptr;
+}
+
 SourceFacts factsOf(const ast::Module& source) {
     SourceFacts f;
     const js_il_detail::InnerBindings inner = js_il_detail::innerBindings(source);
     f.bound.insert(inner.names.begin(), inner.names.end());
-    Numbers numbers(f);
+    Numbers numbers(f, source.body);
     Classes classes(f);
     for (const ast::StmtPtr& s : source.body) {
         if (!s) continue;

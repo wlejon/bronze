@@ -92,7 +92,7 @@ Passing `--changed` compares only functions whose IL (or the IL of a module func
 ## Each Function Against Its Source (`bronze check-source`)
 
 ```bash
-bronze check-source <file.js or folder>... [--all] [--fn <name>] [--at-least <n>]
+bronze check-source <file.js or folder>... [--all] [--fn <name>] [--at-least <n>] [--host-globals <file>] [--module-root <prefix>=<path>]
 ```
 
 Compares every function of a program, and its top level, as it was lowered to IL, with what ECMA-262 has its source do: scopes, closures, the temporal dead zone, the order of evaluation and all ways through `if`, loops, `switch`, labels and `try`. The programs of `tests/oracle/cases` take about a second.

@@ -14,6 +14,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace bronze::cli {
 
@@ -24,8 +25,9 @@ struct LoweredProgram {
 
 // `simple`: what formal/ lowered the program's functions to (js_import.h),
 // that they are to be instead; the IL verifier has passed the outcome.
+// `hostGlobals`: the names an embedding host provides.
 LoweredProgram lowerChecked(const std::string& path, const modules::ModuleOptions& options, SourceSet& sources, DiagnosticSink& diags,
-                            const std::optional<std::string>& simple);
+                            const std::optional<std::string>& simple, const std::vector<std::string>& hostGlobals = {});
 
 // The same of a program that is lowered already: afterwards it has the
 // functions of `simple`, or no module.

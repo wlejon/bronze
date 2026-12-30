@@ -76,7 +76,7 @@ struct Stop {
 // The functions of a module, each compared once, those inside before the one they are made in.
 class Program {
 public:
-    Program(const ast::Module& source, const il::Module& module) : source_(source), module_(module), done_(module.functions.size()), facts_(factsOf(source)) {}
+    Program(const ast::Module& source, const il::Module& module) : source_(source), module_(module), done_(module.functions.size()), facts_(factsOf(source)), written_(source) {}
 
     struct Done {
         JsFunctionCheck check;
@@ -114,6 +114,7 @@ private:
     std::vector<std::optional<Done>> done_;
     std::set<uint32_t> running_;  // those being compared, each made in the one before
     const SourceFacts facts_;
+    const js_il_detail::FunctionsByText written_;
     std::vector<std::optional<const ast::Node*>> nodes_;
     std::map<int32_t, size_t> templateSites_;  // how often each is asked for
     std::map<std::string, size_t> templatePlaces_;
@@ -122,9 +123,9 @@ private:
 class Comparison {
 public:
     Comparison(Program& program, const il::Module& module, const il::Function& fn, const Steps& steps, Needs& needs, bool joins,
-               bool isArrow, bool isTop, JsFunctionCheck& result)
+               bool isArrow, bool isTop, const Body* body, JsFunctionCheck& result)
         : program_(program), module_(module), fn_(fn), steps_(steps), needs_(needs), joins_(joins), isArrow_(isArrow), result_(result), live_(steps, fn),
-          isTop_(isTop) {}
+          isTop_(isTop), body_(body) {}
 
     void run();
 
@@ -162,12 +163,12 @@ private:
     void unasked(const std::string& name) {
         if (!asks_.contains(name)) need(name, [](Use& u) { u.initialized = true; });
     }
-    // Where it never reads the binding, but has a number a `const` of the name is.
+    // Where it never reads the binding: the number a `const` of the name around it is. That may be in what it has another number for.
     void takesForNumber(const std::string& name) {
-        const auto at = program_.facts().numbers.find(name);
-        if (at == program_.facts().numbers.end() || reads_.contains(name)) return;
-        for (const double n : at->second) {
-            if (numbers_.contains(n)) return need(name, [&](Use& u) { u.number = n; });
+        const std::set<double>* const all = reads_.contains(name) ? nullptr : program_.facts().numbersAround(body_, name);
+        if (!all) return;
+        for (const double n : *all) {
+            if (numbers_.contains(n) || (all->size() == 1 && !asks_.contains(name))) return need(name, [&](Use& u) { u.number = n; });
         }
     }
     Term functionItself(uint32_t f) { return terms_.apply("function", {terms_.number(f)}, Kind::Object); }
@@ -496,6 +497,7 @@ private:
     std::set<il::ValueId> unbound_;
     Term scope_ = kNoTerm;
     const bool isTop_;  // the statements of the module
+    const Body* const body_;  // as the source has it, of a class's constructor too
     Term self_ = kNoTerm;       // the receiver it is called with
     Term newTarget_ = kNoTerm;
     Term list_ = kNoTerm;   // `arguments`

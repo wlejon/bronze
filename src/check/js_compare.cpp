@@ -632,7 +632,7 @@ void Comparison::begin(State s) {
 // Of functions the parser made of one text, the one with the compiled one's name.
 bool Program::find(const il::Function& fn, js_il_detail::JsFunction& js, std::string& why, const ast::Node** ofClass) const {
     std::vector<js_il_detail::JsFunction> several;
-    if (js_il_detail::findJsFunction(source_, fn, js, why, ofClass, &several)) return true;
+    if (js_il_detail::findJsFunction(source_, written_, fn, js, why, ofClass, &several)) return true;
     const std::string& name = fn.displayName.empty() ? fn.name : fn.displayName;
     const bool isAnonymous = name.starts_with("__anon_fn") || name == "<anonymous>";
     std::erase_if(several, [&](const js_il_detail::JsFunction& f) {
@@ -815,7 +815,7 @@ Program::Done Program::compare(uint32_t index) {
         for (size_t round = 0; round < 40; ++round) {
             d.check.states = d.check.events = 0;
             try {
-                Comparison(*this, module_, fn, steps, d.needs, joins, source.isArrow, isTop, d.check).run();
+                Comparison(*this, module_, fn, steps, d.needs, joins, source.isArrow, isTop, js.body, d.check).run();
             } catch (const Again&) {
                 continue;
             }

@@ -12,31 +12,22 @@ JsFunction jsFunctionOf(const ast::FunctionExpr& fn) {
     return {&fn, fn.name, &fn.params, &fn.body, fn.isAsync, fn.isGenerator, true};
 }
 
-// Every function node written over exactly [begin, end).
-class FunctionAtVisitor final : public ast::detail::IdentVisitor {
+class FunctionVisitor final : public ast::detail::IdentVisitor {
 public:
     using IdentVisitor::visit;
-    FunctionAtVisitor(uint32_t file, uint32_t begin, uint32_t end) : file_(file), begin_(begin), end_(end) {}
-
-    std::vector<JsFunction> found;
-    bool classConstructor = false;
-    std::unordered_set<const ast::Node*> classes;  // written there
+    explicit FunctionVisitor(FunctionsByText& out) : out_(out) {}
 
     void mention(const std::string&) override {}
     bool cacheableIdentWalk() const noexcept override { return false; }
 
     void visit(const ast::FunctionExpr& f) override {
-        if (at(f)) {
-            classConstructor |= f.kind == ast::FunctionKind::ClassConstructor;
-            found.push_back(jsFunctionOf(f));
-        }
+        at(f).classConstructor |= f.kind == ast::FunctionKind::ClassConstructor;
+        at(f).found.push_back(jsFunctionOf(f));
         IdentVisitor::visit(f);
     }
     void visit(const ast::FunctionDecl& f) override {
-        if (at(f)) {
-            found.push_back(js_il_detail::jsFunctionOf(f));
-            found.back().nested = true;
-        }
+        at(f).found.push_back(js_il_detail::jsFunctionOf(f));
+        at(f).found.back().nested = true;
         IdentVisitor::visit(f);
     }
     void visit(const ast::ClassDecl& c) override {
@@ -50,14 +41,11 @@ public:
 
 private:
     void ofClass(const ast::Node& c) {
-        if (!at(c)) return;
-        classConstructor = true;
-        classes.insert(&c);
+        at(c).classConstructor = true;
+        at(c).classes.insert(&c);
     }
-    bool at(const ast::Node& n) const { return n.span.file == file_ && n.span.begin == begin_ && n.span.end == end_; }
-    uint32_t file_;
-    uint32_t begin_;
-    uint32_t end_;
+    FunctionsByText::Written& at(const ast::Node& n) { return out_.at[{n.span.file, n.span.begin, n.span.end}]; }
+    FunctionsByText& out_;
 };
 
 class BindingVisitor final : public ast::detail::IdentVisitor {
@@ -128,7 +116,19 @@ JsFunction jsFunctionOf(const ast::FunctionDecl& decl) {
     return {&decl, decl.name, &decl.params, &decl.body, decl.isAsync, decl.isGenerator, false};
 }
 
-bool findJsFunction(const ast::Module& mod, const il::Function& ilFn,
+FunctionsByText::FunctionsByText(const ast::Module& mod) {
+    FunctionVisitor v(*this);
+    for (const auto& stmt : mod.body) {
+        if (stmt) stmt->accept(v);
+    }
+}
+
+bool findJsFunction(const ast::Module& mod, const il::Function& ilFn, JsFunction& out, std::string& err, const ast::Node** ofClass,
+                    std::vector<JsFunction>* several) {
+    return findJsFunction(mod, FunctionsByText(mod), ilFn, out, err, ofClass, several);
+}
+
+bool findJsFunction(const ast::Module& mod, const FunctionsByText& all, const il::Function& ilFn,
                     JsFunction& out, std::string& err, const ast::Node** ofClass,
                     std::vector<JsFunction>* several) {
     if (ofClass) *ofClass = nullptr;
@@ -141,10 +141,8 @@ bool findJsFunction(const ast::Module& mod, const il::Function& ilFn,
         err = "'" + shown + "' is the module's top-level code, not a function";
         return false;
     }
-    FunctionAtVisitor at(ilFn.sourceFile, ilFn.sourceBegin, ilFn.sourceEnd);
-    for (const auto& stmt : mod.body) {
-        if (stmt) stmt->accept(at);
-    }
+    FunctionsByText::Written at;
+    if (const auto written = all.at.find({ilFn.sourceFile, ilFn.sourceBegin, ilFn.sourceEnd}); written != all.at.end()) at = written->second;
     // A decorated class is made in an arrow of the class's own text.
     if (at.classConstructor && (ilFn.descFlags & BRONZE_FN_DESC_CONSTRUCTOR) == 0) {
         std::vector<JsFunction> others;

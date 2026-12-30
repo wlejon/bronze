@@ -11,13 +11,14 @@
 namespace bronze::cli {
 
 LoweredProgram lowerChecked(const std::string& path, const modules::ModuleOptions& options, SourceSet& sources, DiagnosticSink& diags,
-                            const std::optional<std::string>& simple) {
+                            const std::optional<std::string>& simple, const std::vector<std::string>& hostGlobals) {
+    const std::vector<std::string>* const names = hostGlobals.empty() ? nullptr : &hostGlobals;
     LoweredProgram out;
     out.source = modules::loadProgram(path, sources, diags, options);
     if (!out.source) return out;
-    const auto inferred = types::inferModule(*out.source, diags, nullptr);
+    const auto inferred = types::inferModule(*out.source, diags, names);
     if (diags.hasErrors() || !inferred) return out;
-    auto lowered = lower::lowerModule(*out.source, diags, &*inferred, nullptr, &sources);
+    auto lowered = lower::lowerModule(*out.source, diags, &*inferred, names, &sources);
     if (diags.hasErrors() || !lowered) return out;
     out.il = std::move(lowered);
     if (simple) takeLowered(out, *simple, diags);

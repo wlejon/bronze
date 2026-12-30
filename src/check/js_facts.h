@@ -13,12 +13,23 @@
 
 namespace bronze::check::js_compare {
 
+// What a function, or the top level, is written as
+using Body = std::vector<ast::StmtPtr>;
+
 struct SourceFacts {
     std::set<std::string> bound;  // every name some scope of it binds
     bool consoleKept = false;     // nothing in it can replace `console`
-    // The numbers the program has a `const` of a name for: guesses at what a
-    // function takes the name for, which is then asked of the scope that has it.
-    std::map<std::string, std::set<double>> numbers;
+    // The numbers a function has a `const` of each name for, outside of those it is around.
+    struct Numbers {
+        const Body* outer = nullptr;  // the one it is written in
+        std::map<std::string, std::set<double>> of;
+        std::map<std::string, double> last;  // of each name, the one met last
+    };
+    std::map<const Body*, Numbers> numbers;
+    // Those of the innermost function around `body` that has any for the name:
+    // guesses at what `body` takes the name for, which is then asked of the
+    // scope that has it. None: null.
+    const std::set<double>* numbersAround(const Body* body, const std::string& name) const;
     // Each getter of an object literal that does nothing but read a property of
     // `this`, and that property.
     std::set<std::pair<std::string, std::string>> forwards;
