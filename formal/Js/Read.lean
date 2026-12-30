@@ -19,101 +19,11 @@ has its own. With `inOrder` they are where they are: Moves.lean compares that.
 
 A form there is no meaning for here is not covered, and is never guessed at.
 -/
-import Js.Functions
+import Js.Raw
 import Js.Moves
 import Std.Data.HashMap
 import Std.Data.HashSet
 namespace Js.Read
-
-structure Raw where
-  op : String
-  type : String
-  boxed : String
-  result : Option Nat
-  number : Num
-  integer : Int
-  depth : Nat
-  slot : Nat
-  key : Option Str
-  args : List Nat
-  yes : Option Il.Target
-  no : Option Il.Target
-
-def nat : Sx → R Nat
-  | .nat n => .ok n
-  | _ => .error "no count where there should be one"
-
-def nats (xs : List Sx) : R (List Nat) := xs.mapM nat
-
-def target : Sx → R (Option Il.Target)
-  | .word "none" => .ok none
-  | .list (b :: args) => return some ⟨← nat b, ← nats args⟩
-  | _ => .error "a target of another kind"
-
-def raw : Sx → R Raw
-  | .list [.word op, .word type, .word boxed, result, .num number, integer, .nat depth, .nat slot, key, .list args, yes, no] => do
-    let result ← match result with
-      | .nat n => .ok (some n)
-      | .word "none" => .ok none
-      | _ => .error "a result of another kind"
-    let integer ← match integer with
-      | .nat n => .ok (n : Int)
-      | .int i => .ok i
-      | _ => .error "an integer of another kind"
-    let key ← match key with
-      | .text s => .ok (some s)
-      | .word "none" => .ok none
-      | _ => .error "a text of another kind"
-    return ⟨op, type, boxed, result, number, integer, depth, slot, key, ← nats args, ← target yes, ← target no⟩
-  | _ => .error "an instruction of another kind"
-
-structure RawBlock where
-  handler : Option Nat
-  params : List Nat
-  code : List Raw
-
-/-- A compiled function as it was written out -/
-structure Code where
-  scope : Bool                    -- its first parameter is the record around it
-  this : Bool                     -- and the next what it is called on
-  params : Nat
-  values : Nat
-  blocks : List RawBlock
-
-def Code.all (c : Code) : List Raw := c.blocks.flatMap (·.code)
-
-/-- Whether one `super()` may run after another, if only after that threw. Compiled code gives a base the object that it already has, which
-is a new one only the first time. -/
-def Code.superTwice (c : Code) : Bool := Id.run do
-  let blocks := c.blocks.toArray
-  let calls (b : RawBlock) := (b.code.filter fun r => r.op = "call.super" || r.op = "call.super.spread").length
-  let next (b : RawBlock) : List Nat := b.handler.toList ++ b.code.flatMap fun r => (r.yes.toList ++ r.no.toList).map (·.block)
-  for b in blocks do
-    if calls b > 1 then return true
-    if calls b = 1 then
-      let mut todo := next b
-      let mut seen : Std.HashSet Nat := {}
-      repeat
-        let k :: rest := todo | break
-        todo := rest
-        if seen.contains k then continue
-        seen := seen.insert k
-        if let some to := blocks[k]? then
-          if calls to > 0 then return true
-          todo := next to ++ todo
-  return false
-
-def code : Sx → R Code
-  | .list [.word scope, .word this, .nat params, .nat values, .list blocks] => do
-    let blocks ← blocks.mapM fun
-      | .list [handler, .list ps, .list is] => do
-        let handler ← match handler with
-          | .word "none" => .ok none
-          | h => some <$> nat h
-        return ⟨handler, ← nats ps, ← is.mapM raw⟩
-      | _ => .error "a block of another kind"
-    return ⟨scope = "scope", this = "this", params, values, blocks⟩
-  | _ => .error "a compiled function of another kind"
 
 /-! ## The program -/
 
@@ -351,9 +261,6 @@ def Raw.isNew (r : Raw) : Bool := ["create.func", "object.literal", "array.liter
 
 /-- Whether it is the function of bronze's own that names a function (10.2.9): what is done with that is done at once, by a call of it -/
 def Raw.namesFunctions (r : Raw) : Bool := r.op = "global.get" && r.key = some (Str.of "__bronze_name_function")
-
-/-- Whether it gives a generator the prototype that its function has for it (10.1.14), which is no more than a part of starting it here -/
-def Raw.adopts (r : Raw) : Bool := r.op = "call.external" && r.key = some (Str.of "bronze_generator_adopt")
 
 def With.isBlank (w : With) (a : Nat) : Bool := w.code.all.any fun q => q.op = "const.undefined" && q.result = some a
 
@@ -667,7 +574,9 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
         | none => no
       | _ => no
     | "bronze_generator_adopt" => match r.args with
-      | [a, _] => return [.move d a]
+      | [a, _] =>
+        if !w.code.adoptsAsItself w.self then throw "a generator that is not seen to have the prototype of its own function"
+        return [.move d a]
       | _ => no
     | "bronze_this_unbound" => return [.op d (.raise .reference (uninitializedMessage sloppyThis)) []]
     | "bronze_derived_return_error" => return [.op d (.raise .type "Derived constructors may only return object or undefined") []]
@@ -733,7 +642,9 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
   -- One operation gives the object of a tagged template, the same one each time (13.2.8.4), which knows its texts. bronze asks for it, and
   -- makes it of two arrays if it is not there yet; or it makes them each time, and is given the one that there is.
   | "template.cached" => match w.code.all.find? fun q => q.op = "template.object" && q.integer = r.integer with
-    | some q => return [.op d (.host (.other (← w.templateOf q))) []]
+    | some q =>
+      if !w.code.makesTemplate r then throw "the object of a tagged template that is not seen to be made where there is none"
+      return [.op d (.host (.other (← w.templateOf q))) []]
     | none => no
   | "template.object" =>
     if w.code.all.any fun q => q.op = "template.cached" && q.integer = r.integer then return [.const d .undef]
@@ -759,7 +670,10 @@ def ins (w : With) (r : Raw) : R (List Il.Ins) := do
     | [a] => return [.const free (.num (Num.ofInt 0)), .op d (.bin .bor) [a, free]]
     | _ => no
   | "create.func" => match r.args with
-    | [e] => return w.makes d r.slot e
+    | [e] =>
+      if let some c := (w.program.ones[r.slot]?).bind (·.code.toOption) then
+        if c.scope && c.all.any (·.adopts) && !w.code.keepsFirst r then throw "a generator function that is not where a call of it looks for it"
+      return w.makes d r.slot e
     | _ => no
   -- A function that can stop starts its body, which is a function made there, with what it was given itself.
   | "coro.start" => do

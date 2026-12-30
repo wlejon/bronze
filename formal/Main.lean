@@ -7,7 +7,8 @@ With `--simple`, what bronze compiled is left out, and each function is lowered
 from its source (Simple.lean). `--write <to>` writes that for bronze to read
 (Write.lean), and with `--compiled` the files are what bronze wrote out once it
 had: the compiled code in them is checked, and not what was lowered here.
-`--whole` fails unless every function there is was proved the same. `--literal`
+`--whole` fails unless every function there is was proved the same. `--programs`
+says only which functions of each program were, by their numbers. `--literal`
 says of each function that the second checker (Erase.lean) or the third
 (Moves.lean) does not accept where it stops. `--at-least-literal <n>` fails if
 the first two accept fewer, and `--at-least-in-order <n>` if the first and the
@@ -181,6 +182,7 @@ def main (args : List String) : IO UInt32 := do
   let mut simple := false
   let mut compiled := false
   let mut whole := false
+  let mut each := false
   let mut to : Option String := none
   let mut out := ""
   let mut all := false
@@ -200,6 +202,7 @@ def main (args : List String) : IO UInt32 := do
     | "--literal" :: r => literal := true; rest := r
     | "--compiled" :: r => simple := true; compiled := true; rest := r
     | "--whole" :: r => whole := true; rest := r
+    | "--programs" :: r => each := true; rest := r
     | "--write" :: x :: r => to := some x; rest := r
     | "--spoil" :: n :: r => spoil := true; every := n.toNat?.getD 1; rest := r
     | "--fn" :: x :: r => only := some x; rest := r
@@ -244,6 +247,12 @@ def main (args : List String) : IO UInt32 := do
       seen := seen + 1
   if let some x := to then
     IO.FS.writeFile x out
+    return 0
+  if each then
+    let mut proved : Array String := .replicate seen ""
+    for a in asked do
+      if let .same .. := a.verdict.get then proved := proved.modify a.program (s!"{·} {a.fn}")
+    for (fns, k) in proved.zipIdx do IO.println s!"program {k}:{fns}"
     return 0
   -- By the second checker, each function read as it was accepted
   let mut how : Std.HashMap Nat (Std.HashMap Nat (Bool × Bool)) := {}
