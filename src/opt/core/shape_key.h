@@ -4,7 +4,7 @@
 // a name stands for.
 //
 // The recorder and the harvest name a plain object's shape
-// (runtime/type_feedback.cpp `shapeText`)
+// (runtime/shape_naming.cpp `shapeText`)
 //
 //     <prototype>[#<inline capacity>]{k1,k2,...}
 //
@@ -16,6 +16,8 @@
 // `ownSlot`/`writableSlot`), and `%k` when its slot is a DOUBLE one
 // (runtime/slot_repr.h: the slot holds a Number, and every store keeps it so
 // or moves the object to another shape). A dictionary is `<prototype>{dict}`;
+// a shape with a key that holds `,` `{` or `}` or begins with one of those
+// marks is `<prototype>{{unnameable}}`, for its keys would not read back;
 // a receiver that is no plain object is named by its kind (`array`, `function`,
 // `number`, ...) and has no braces at all.
 //
@@ -29,8 +31,8 @@
 // the name verbatim, and the module loader must resolve a key only to a shape
 // that
 //   - has exactly that name, and no other shape it could pick with that name
-//     has another key sequence (a key holding `,` `{` or `}` can make two key
-//     lists print alike: an ambiguous name resolves to nothing);
+//     has another key sequence (a shape whose keys could print like another
+//     list has no key list in its name, and resolves to nothing);
 //   - is not a dictionary;
 //   - has every own property a DATA property with the attributes an
 //     assignment creates (writable, enumerable, configurable), so each is one

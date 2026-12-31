@@ -123,6 +123,9 @@ std::string shapeText(const Shape* sh, std::unordered_map<const Shape*, std::str
         } else {
             name += "dict";
         }
+    } else if (sh->has_unnameable_keys) {
+        // No key list: `{` within the braces, which every reader refuses.
+        name += "{unnameable}";
     } else {
         std::vector<std::string> keys;
         for (const Shape* n = sh; n != nullptr && n->parent != nullptr; n = n->parent) {

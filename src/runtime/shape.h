@@ -238,6 +238,13 @@ public:
     // `Object.getOwnPropertySymbols` can return `[]` immediately on symbol-free
     // non-dictionary objects without walking the chain or allocating a key list.
     bool has_symbol_keys{false};
+    // True once any node from the root through `this` carries a key that a
+    // shape's name (runtime/shape_naming.h) cannot spell: one with a `,` or a
+    // brace, which read back as other keys, or one that begins with a mark the
+    // name puts before keys. `{'a, b': 1}` and `{a: 1, ' b': 1}` would share a
+    // name and differ in every later slot, so such a shape has none, and no
+    // compiled code is made for its slots.
+    bool has_unnameable_keys{false};
     // A SENTINEL root (createSentinel): the shape word of a kind whose
     // properties no slot can answer — a proxy, a module namespace. Every
     // cache fill refuses it (InlineCacheSite's install points, the
@@ -262,6 +269,17 @@ public:
     // An ordinary object's inline Values, and every exotic object's: their
     // internal slots sit right after these at fixed offsets.
     static constexpr uint32_t kDefaultInlineSlots = BRONZE_ABI_OBJ_INLINE_SLOTS;
+
+    static bool keyIsUnnameable(PropertyKey k) noexcept {
+        const StringHeader* s = k.string();
+        if (s == nullptr) return false;
+        for (uint32_t i = 0, n = s->getLength(); i < n; ++i) {
+            const uint16_t c = s->charAt(i);
+            if (c == ',' || c == '{' || c == '}') return true;
+            if (i == 0 && (c == '&' || c == '!' || c == '%')) return true;
+        }
+        return false;
+    }
 
     static uint16_t keyHashTag(PropertyKey k) noexcept {
         if (StringHeader* s = k.string()) return static_cast<uint16_t>((s->hash() >> 2) | 1u);
@@ -320,7 +338,9 @@ public:
                                       ? (uint64_t{1} << slot)
                                       : 0u)),
           has_symbol_keys((parent_shape != nullptr && parent_shape->has_symbol_keys) ||
-                          prop_key.isSymbol()) {}
+                          prop_key.isSymbol()),
+          has_unnameable_keys((parent_shape != nullptr && parent_shape->has_unnameable_keys) ||
+                              keyIsUnnameable(prop_key)) {}
 
     // Creates a root shape whose instances have `proto` as their
     // prototype. A root carrying a non-undefined prototype also has to be

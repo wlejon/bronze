@@ -21,8 +21,8 @@ namespace bronze::runtime {
 
 namespace {
 
-// A name parsed: `<prototype>[#N]{k1,...,kn}`. A key holding `,` or `{` does
-// not parse back; such a cell is found only by a new shape's full name.
+// A name parsed: `<prototype>[#N]{k1,...,kn}`. A shape with a key that would
+// not parse back has no name (Shape::has_unnameable_keys).
 struct ParsedName {
     std::string proto;
     uint32_t inlineSlots = Shape::kDefaultInlineSlots;
@@ -103,7 +103,7 @@ void compactAndReindex(Registry& r) {
 // `shape` directly (shape_cells.h).
 bool eligible(const Shape* shape) {
     if (shape == nullptr || shape->isDictionary() || shape->used_as_prototype || shape->uncacheable ||
-        shape->has_symbol_keys || shape->object_slots != 0) {
+        shape->has_symbol_keys || shape->has_unnameable_keys || shape->object_slots != 0) {
         return false;
     }
     // Over Object.prototype only the literal roots' trees: a builtin's own
@@ -121,10 +121,6 @@ bool eligible(const Shape* shape) {
     // Number there and stores only a Number.
     for (const Shape* n = shape; n != nullptr && n->parent != nullptr; n = n->parent) {
         if (n->repr == SlotRepr::Object || !n->key.isString()) return false;
-        if (!n->accessor) {
-            const StringHeader* ks = n->key.string();
-            if (ks->getLength() > 0 && ks->charAt(0) == '&') return false;
-        }
     }
     return true;
 }
