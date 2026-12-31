@@ -23,6 +23,7 @@
 #include <brass/mir/module.hpp>
 #include <brass/runtime/code_installer.hpp>
 #include <brass/runtime/multi_tier_pipeline.hpp>
+#include <brass/runtime/tier_timeline.hpp>
 
 #include <algorithm>
 #include <any>
@@ -96,11 +97,16 @@ il::Function copyDeclMeta(const il::Function& src) {
 // calls or its first loop iterations did, and what comes after can be unlike
 // them for good (a filter's state is 0 while its input is silent). Each later
 // call then fails the same guard and finishes in the generic twin. So the
-// twins count: at kLeftOften the code is dropped, the function runs in the
-// lower tier, whose counts see the new case, and is specialized again on them
-// (brass MultiTierPipeline::drop_left_code, which says how many times).
+// twins count: left `often` times the code is dropped, the function runs in
+// the lower tier, whose counts see the new case, and is specialized again on
+// them (brass MultiTierPipeline::drop_left_code). A program that runs for long
+// meets new cases for as long, so this is not over after a few; each build of a
+// function has to be left four times as often as the one before, so what the
+// builds cost stays small beside the calls that asked for them.
 struct LeftCode {
     static constexpr uint32_t kLeftOften = 16;
+    static uint32_t oftenAfter(uint32_t drops) { return kLeftOften << (2 * std::min(drops, 12u)); }
+    uint32_t often = kLeftOften;
     brass::runtime::FunctionDispatchTable* table = nullptr;
     std::string name;
     std::atomic<uint32_t> times{0};
@@ -110,8 +116,16 @@ constexpr const char* kLeftSymbol = "__bronze_live_left";
 constexpr const char* kLeftDataSymbol = "__bronze_live_left_code";
 
 extern "C" void bronzeLiveLeft(LeftCode* code, uint32_t exit) {
-    if (code->times.fetch_add(1, std::memory_order_relaxed) + 1 != LeftCode::kLeftOften) return;
+    if (code->times.fetch_add(1, std::memory_order_relaxed) + 1 != code->often) return;
     code->table->pipeline().drop_left_code(code->name, exit);
+}
+
+// A function no room was left for is compiled from the interpreter's MIR and
+// stays several times slower: BRASS_TIER_LOG lists it, and why.
+void noteRefused(std::string_view fnName, std::string why) {
+    brass::runtime::record_tier_event(brass::runtime::TierEventKind::Tier2Compile, fnName,
+                                      brass::runtime::tier_timeline_now_ns(), 0, /*ok=*/false,
+                                      "not specialized: " + std::move(why));
 }
 
 // Heap-allocated tables private to one Tier-2 compilation unit, kept alive on
@@ -550,7 +564,11 @@ namespace detail {
             const uint32_t base = nextIcSite.fetch_add(need, std::memory_order_relaxed);
             sites.base = base;
             sites.end = base + need;
-            if (base > maxIcSites || need > maxIcSites - base) return empty;
+            if (base > maxIcSites || need > maxIcSites - base) {
+                noteRefused(fnName, "needs " + std::to_string(need) + " IC sites, the program's " +
+                                        std::to_string(maxIcSites) + " are taken");
+                return empty;
+            }
             uint32_t cursor = base;
             for (auto& kv : propIcRemap) kv.second = cursor++;
             for (il::Function& fn : compact.functions) {
@@ -616,6 +634,7 @@ namespace detail {
         if (!entered) {
             res->left.table = dispatchTable;
             res->left.name = std::string(fnName);
+            res->left.often = LeftCode::oftenAfter(dispatchTable->tiering().get_feedback(fnName).left_drops());
             extraSyms.emplace_back(kLeftSymbol, reinterpret_cast<void*>(&bronzeLiveLeft));
             extraSyms.emplace_back(kLeftDataSymbol, &res->left);
         }
@@ -785,7 +804,11 @@ namespace detail {
             const size_t words = shapes + protos + members + elems;
             uint32_t at = nextSpecCell.load(std::memory_order_relaxed);
             do {
-                if (words > maxSpecCells - at) return empty;
+                if (words > maxSpecCells - at) {
+                    noteRefused(fnName, "needs " + std::to_string(words) + " cells, the program's " +
+                                            std::to_string(maxSpecCells) + " are taken");
+                    return empty;
+                }
             } while (!nextSpecCell.compare_exchange_weak(at, at + static_cast<uint32_t>(words),
                                                          std::memory_order_relaxed));
             uint64_t* cells = specCells + at;

@@ -285,13 +285,19 @@ std::unique_ptr<BrassTieredProgram> BrassTieredEngine::compile(
     backend.setHarvestEvidence(config_.harvestEvidence);
     const bool liveSpec = config_.enableLiveTier2Spec;
     if (liveSpec) backend.setLiveTier2Evidence(true);
+    // The sites tier-2 code takes for the copies it makes. They are never given
+    // back, and a build that finds none left is refused for good, which leaves
+    // its function to be compiled from the interpreter's MIR, many times slower:
+    // so they go by the program's size, with no ceiling a large one could reach
+    // (a game of 135,000 sites had used up 4,096 before its first frame, and 410
+    // functions of its first minute asked in vain for 8,300 more).
     // Every thread that runs a shared program has a copy of its sites and cells,
     // so there they grow slower than the program (by a tenth or so of its data).
     const uint32_t sites = module.icSiteCount;
     const uint32_t extraIcSites =
         !liveSpec       ? 0u
-        : perThreadData ? std::min(4096u, std::max({512u, std::min(sites, 512u) * 2u, sites / 8u}))
-                        : std::min(4096u, std::max(512u, std::min(sites, 2048u) * 2u));
+        : perThreadData ? std::max({512u, std::min(sites, 512u) * 2u, sites / 8u})
+                        : std::max({512u, std::min(sites, 2048u) * 2u, sites / 2u});
     if (extraIcSites != 0) backend.setExtraIcSites(extraIcSites);
     // The cells are never given back, and a build that finds none left is refused
     // for good, which leaves its function to be compiled from the interpreter's
