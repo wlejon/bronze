@@ -143,9 +143,10 @@ bool checkRichIlFnImpl(const il::Module& mod, const il::Function& fn,
             };
             if (ins.op == il::Op::EnvGet || ins.op == il::Op::EnvGetTdz ||
                 ins.op == il::Op::EnvSet || ins.op == il::Op::EnvInitTdz) {
-                if (opts.envSlots.empty() || !hasEnv || ins.operands.empty() || ins.operands[0] != 0 ||
+                const size_t minOps = (ins.op == il::Op::EnvSet) ? 2u : 1u;
+                if (opts.envSlots.empty() || !hasEnv || ins.operands.size() < minOps || ins.operands[0] != 0 ||
                     !checkNoBadImplicit(ins.operands, true)) {
-                    reasonOut = "env op must access declared __env parameter 0";
+                    reasonOut = "env op must access declared __env parameter 0 with valid operand count";
                     return false;
                 }
                 if (declaredSlots.count({envBaseDepth + ins.envDepth, ins.envIndex}) == 0) {
@@ -202,6 +203,38 @@ bool checkRichIlFnImpl(const il::Module& mod, const il::Function& fn,
                 !checkNoBadImplicit(ins.elseTarget.args, false)) {
                 reasonOut = std::string("unsupported IL op or implicit ref in rich certified TV: ") +
                             il::opName(ins.op);
+                return false;
+            }
+            if (ins.op == il::Op::Box) {
+                const bool scalarBox = (ins.boxType == il::Type::F64 || ins.boxType == il::Type::I32 ||
+                                        ins.boxType == il::Type::Bool || ins.boxType == il::Type::Dynamic);
+                if (ins.operands.size() != 1u || !scalarBox) {
+                    reasonOut = "non-scalar or zero-operand box unsupported in rich certified TV";
+                    return false;
+                }
+            }
+            auto expectedMinOps = [](il::Op op) noexcept -> size_t {
+                switch (op) {
+                    case il::Op::Box: case il::Op::Unbox: case il::Op::UnboxF64:
+                    case il::Op::UnboxI32: case il::Op::ToNumeric: case il::Op::ToInt32:
+                    case il::Op::I32ToF64: case il::Op::NumericStep: case il::Op::Neg:
+                    case il::Op::BitNot: case il::Op::NumTruthy: case il::Op::IsNullish:
+                    case il::Op::IsNumber: case il::Op::TypeOfIs: case il::Op::Branch:
+                        return 1u;
+                    case il::Op::Add: case il::Op::Sub: case il::Op::Mul: case il::Op::Div:
+                    case il::Op::BitAnd: case il::Op::BitOr: case il::Op::BitXor:
+                    case il::Op::Shl: case il::Op::Shr: case il::Op::UShr:
+                    case il::Op::CmpLt: case il::Op::CmpGt: case il::Op::CmpLe:
+                    case il::Op::CmpGe: case il::Op::CmpEq: case il::Op::CmpNe:
+                    case il::Op::RelLt: case il::Op::RelGt: case il::Op::RelLe:
+                    case il::Op::RelGe: case il::Op::StrictEq: case il::Op::LooseEq:
+                        return 2u;
+                    default:
+                        return 0u;
+                }
+            };
+            if (ins.operands.size() < expectedMinOps(ins.op)) {
+                reasonOut = std::string("missing operand for IL op in rich certified TV: ") + il::opName(ins.op);
                 return false;
             }
         }
@@ -333,6 +366,10 @@ public:
             const auto& dstBlk = fn.blocks[tgt.block];
             auto& dstSt = pending[dstLevel][dstBi];
             std::unordered_map<il::ValueId, RichVal> nextVals = curVals;
+            if (!thrownPtr && tgt.args.size() != dstBlk.params.size()) {
+                reasonOut = "branch argument count mismatch in rich IL symbolic execution";
+                return false;
+            }
             const size_t nArgs = std::min(tgt.args.size(), dstBlk.params.size());
             for (size_t i = 0; i < nArgs; ++i) {
                 auto vit = curVals.find(tgt.args[i]);
@@ -413,6 +450,14 @@ public:
 
                 for (const auto& inst : blk.instructions) {
                     if (curCond == zero1_) break;
+                    auto getOpAt = [&](size_t idx, RichVal& res) -> bool {
+                        if (idx >= inst.operands.size()) {
+                            reasonOut = std::string("missing operand ") + std::to_string(idx) +
+                                        " for IL op " + il::opName(inst.op) + " in rich IL symbolic execution";
+                            return false;
+                        }
+                        return getOp(inst.operands[idx], res);
+                    };
                     auto setRes = [&](const RichVal& v) {
                         if (inst.result != il::kNoValue) vals[inst.result] = v;
                     };
@@ -427,7 +472,7 @@ public:
                         case il::Op::Box:
                         case il::Op::Unbox: {
                             RichVal a;
-                            if (!getOp(inst.operands[0], a)) return false;
+                            if (!getOpAt(0, a)) return false;
                             if (inst.op == il::Op::Unbox && inst.type != il::Type::Dynamic) {
                                 if (!rejectTdzUse(a)) return false;
                             }
@@ -440,40 +485,40 @@ public:
                         case il::Op::UnboxF64:
                         case il::Op::ToNumeric: {
                             RichVal a;
-                            if (!getOp(inst.operands[0], a) || !rejectTdzUse(a)) return false;
+                            if (!getOpAt(0, a) || !rejectTdzUse(a)) return false;
                             setRes(makeNum(toNumber(a)));
                             break;
                         }
                         case il::Op::UnboxI32:
                         case il::Op::ToInt32: {
                             RichVal a;
-                            if (!getOp(inst.operands[0], a) || !rejectTdzUse(a)) return false;
+                            if (!getOpAt(0, a) || !rejectTdzUse(a)) return false;
                             setRes(makeI32(toInt32(a)));
                             break;
                         }
                         case il::Op::I32ToF64: {
                             RichVal a;
-                            if (!getOp(inst.operands[0], a) || !rejectTdzUse(a)) return false;
+                            if (!getOpAt(0, a) || !rejectTdzUse(a)) return false;
                             setRes(makeNum(ctx_.make_unary(BVOp::SiToFp, ctx_.make_sext(toInt32(a), 32), 64)));
                             break;
                         }
                         case il::Op::NumericStep: {
                             RichVal a;
-                            if (!getOp(inst.operands[0], a) || !rejectTdzUse(a)) return false;
+                            if (!getOpAt(0, a) || !rejectTdzUse(a)) return false;
                             BVNodeId delta = makeF64ConstNode(ctx_, inst.immI32 >= 0 ? 1.0 : -1.0);
                             setRes(makeNum(ctx_.make_binary(BVOp::FAdd, toNumber(a), delta, 64)));
                             break;
                         }
                         case il::Op::Neg: {
                             RichVal a;
-                            if (!getOp(inst.operands[0], a) || !rejectTdzUse(a)) return false;
+                            if (!getOpAt(0, a) || !rejectTdzUse(a)) return false;
                             if (inst.type == il::Type::I32) setRes(makeI32(ctx_.make_unary(BVOp::Neg, toInt32(a), 32)));
                             else setRes(makeNum(ctx_.make_unary(BVOp::FNeg, toNumber(a), 64)));
                             break;
                         }
                         case il::Op::Add: case il::Op::Sub: case il::Op::Mul: case il::Op::Div: {
                             RichVal a, b;
-                            if (!getOp(inst.operands[0], a) || !getOp(inst.operands[1], b) ||
+                            if (!getOpAt(0, a) || !getOpAt(1, b) ||
                                 !rejectTdzUse(a) || !rejectTdzUse(b)) return false;
                             if (inst.type == il::Type::I32 && inst.op != il::Op::Div) {
                                 BVOp bop = (inst.op == il::Op::Add) ? BVOp::Add : (inst.op == il::Op::Sub) ? BVOp::Sub : BVOp::Mul;
@@ -488,7 +533,7 @@ public:
                         case il::Op::BitAnd: case il::Op::BitOr: case il::Op::BitXor:
                         case il::Op::Shl: case il::Op::Shr: case il::Op::UShr: {
                             RichVal a, b;
-                            if (!getOp(inst.operands[0], a) || !getOp(inst.operands[1], b) ||
+                            if (!getOpAt(0, a) || !getOpAt(1, b) ||
                                 !rejectTdzUse(a) || !rejectTdzUse(b)) return false;
                             BVNodeId l = toInt32(a), r = toInt32(b);
                             if (inst.op == il::Op::Shl || inst.op == il::Op::Shr || inst.op == il::Op::UShr) {
@@ -505,7 +550,7 @@ public:
                         }
                         case il::Op::BitNot: {
                             RichVal a;
-                            if (!getOp(inst.operands[0], a) || !rejectTdzUse(a)) return false;
+                            if (!getOpAt(0, a) || !rejectTdzUse(a)) return false;
                             BVNodeId r32 = ctx_.make_unary(BVOp::Not, toInt32(a), 32);
                             setRes(inst.type == il::Type::I32 ? makeI32(r32)
                                                               : makeNum(ctx_.make_unary(BVOp::SiToFp, ctx_.make_sext(r32, 32), 64)));
@@ -514,7 +559,7 @@ public:
                         case il::Op::CmpLt: case il::Op::CmpGt: case il::Op::CmpLe:
                         case il::Op::CmpGe: case il::Op::CmpEq: case il::Op::CmpNe: {
                             RichVal a, b;
-                            if (!getOp(inst.operands[0], a) || !getOp(inst.operands[1], b) ||
+                            if (!getOpAt(0, a) || !getOpAt(1, b) ||
                                 !rejectTdzUse(a) || !rejectTdzUse(b)) return false;
                             if (a.isI32 && b.isI32) {
                                 BVOp cop = (inst.op == il::Op::CmpLt) ? BVOp::Slt : (inst.op == il::Op::CmpGt) ? BVOp::Sgt
@@ -535,7 +580,7 @@ public:
                         }
                         case il::Op::RelLt: case il::Op::RelGt: case il::Op::RelLe: case il::Op::RelGe: {
                             RichVal a, b;
-                            if (!getOp(inst.operands[0], a) || !getOp(inst.operands[1], b) ||
+                            if (!getOpAt(0, a) || !getOpAt(1, b) ||
                                 !rejectTdzUse(a) || !rejectTdzUse(b)) return false;
                             BVOp fop = (inst.op == il::Op::RelLt) ? BVOp::FLt : (inst.op == il::Op::RelGt) ? BVOp::FGt
                                      : (inst.op == il::Op::RelLe) ? BVOp::FLe : BVOp::FGe;
@@ -544,40 +589,40 @@ public:
                         }
                         case il::Op::NumTruthy: {
                             RichVal a;
-                            if (!getOp(inst.operands[0], a) || !rejectTdzUse(a)) return false;
+                            if (!getOpAt(0, a) || !rejectTdzUse(a)) return false;
                             setRes(makeBool(toBoolean(a)));
                             break;
                         }
                         case il::Op::StrictEq: {
                             RichVal a, b;
-                            if (!getOp(inst.operands[0], a) || !getOp(inst.operands[1], b) ||
+                            if (!getOpAt(0, a) || !getOpAt(1, b) ||
                                 !rejectTdzUse(a) || !rejectTdzUse(b)) return false;
                             setRes(makeBool(strictEq(a, b)));
                             break;
                         }
                         case il::Op::LooseEq: {
                             RichVal a, b;
-                            if (!getOp(inst.operands[0], a) || !getOp(inst.operands[1], b) ||
+                            if (!getOpAt(0, a) || !getOpAt(1, b) ||
                                 !rejectTdzUse(a) || !rejectTdzUse(b)) return false;
                             setRes(makeBool(looseEq(a, b)));
                             break;
                         }
                         case il::Op::IsNullish: {
                             RichVal a;
-                            if (!getOp(inst.operands[0], a) || !rejectTdzUse(a)) return false;
+                            if (!getOpAt(0, a) || !rejectTdzUse(a)) return false;
                             setRes(makeBool(bOr(ctx_, ctx_.make_binary(BVOp::Eq, a.kind, kNull_, 1),
                                                 ctx_.make_binary(BVOp::Eq, a.kind, kUndef_, 1))));
                             break;
                         }
                         case il::Op::IsNumber: {
                             RichVal a;
-                            if (!getOp(inst.operands[0], a) || !rejectTdzUse(a)) return false;
+                            if (!getOpAt(0, a) || !rejectTdzUse(a)) return false;
                             setRes(makeBool(ctx_.make_binary(BVOp::Eq, a.kind, kNum_, 1)));
                             break;
                         }
                         case il::Op::TypeOfIs: {
                             RichVal a;
-                            if (!getOp(inst.operands[0], a) || !rejectTdzUse(a)) return false;
+                            if (!getOpAt(0, a) || !rejectTdzUse(a)) return false;
                             BVNodeId r = zero1_;
                             switch (inst.immI32) {
                                 case il::kTypeOfUndefined: r = ctx_.make_binary(BVOp::Eq, a.kind, kUndef_, 1); break;
@@ -611,7 +656,7 @@ public:
                         }
                         case il::Op::EnvSet: {
                             RichVal v;
-                            if (!getOp(inst.operands[1], v) || !rejectTdzUse(v)) return false;
+                            if (!getOpAt(1, v) || !rejectTdzUse(v)) return false;
                             const size_t si = envLayout.slotIndex.at({envBaseDepth + inst.envDepth, inst.envIndex});
                             auto& sl = curEnv[si];
                             sl.val = ctx_.make_ite(curCond, v.val, sl.val);
@@ -665,7 +710,7 @@ public:
                             break;
                         case il::Op::Branch: {
                             RichVal cv;
-                            if (!getOp(inst.operands[0], cv) || !rejectTdzUse(cv)) return false;
+                            if (!getOpAt(0, cv) || !rejectTdzUse(cv)) return false;
                             BVNodeId c1 = toBoolean(cv);
                             if (!routeEdge(bi, lvl, bAnd(ctx_, curCond, c1), inst.target, vals, curEnv, nullptr)) return false;
                             if (!routeEdge(bi, lvl, bAnd(ctx_, curCond, bNot(ctx_, c1)), inst.elseTarget, vals, curEnv, nullptr)) return false;

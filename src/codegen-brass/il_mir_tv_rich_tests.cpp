@@ -655,3 +655,34 @@ TEST_CASE("Rich Bronze IL == Brass MIR TV: invoke/landing_pad/throw + env state 
     REQUIRE(threwMut);
     CHECK(check::proveIlToBrassMirEquivCertified(mod, mod.functions[0], *badHelper, opts).equiv.is_counterexample());
 }
+
+TEST_CASE("Rich Bronze IL TV: rejects zero-operand box.str without crashing") {
+    il::Module mod;
+    mod.keyConstants.push_back("hello");
+
+    il::Function fn = makeIlFn("box_str_fn", {{"x", il::Type::Dynamic}}, il::Type::Dynamic, /*needsEnv=*/false);
+    initBlocks(fn, 1);
+    il::Instruction bs;
+    bs.op = il::Op::Box;
+    bs.type = il::Type::Dynamic;
+    bs.boxType = il::Type::Str;
+    bs.keyIndex = 0;
+    bs.result = fn.valueCount++;
+    il::ValueId sId = bs.result;
+    fn.blocks[0].instructions.push_back(std::move(bs));
+    emit(fn.blocks[0], fn, il::Op::Ret, il::Type::Void, {sId});
+    mod.functions.push_back(std::move(fn));
+
+    check::CertifiedIlTvOptions opts;
+    opts.floatMode = true;
+    opts.dynamicParams = {{0, true, true, true, true}};
+
+    auto passRes = check::proveIlPassEquivCertified(mod, mod.functions[0], mod, mod.functions[0], opts);
+    CHECK(passRes.equiv.status == brass::verify::EquivStatus::Unsupported);
+
+    auto mir = lowerModuleToMir(mod, false);
+    brass::Function* mirFn = mir->get_function("box_str_fn");
+    REQUIRE(mirFn != nullptr);
+    auto mirRes = check::proveIlToBrassMirEquivCertified(mod, mod.functions[0], *mirFn, opts);
+    CHECK(mirRes.equiv.status == brass::verify::EquivStatus::Unsupported);
+}

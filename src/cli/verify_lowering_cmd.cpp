@@ -4,6 +4,7 @@
 #include "check/prove_il_mir_equiv.h"
 #include "check/prove_il_mir_rich.h"
 #include "check/prove_js_il_equiv.h"
+#include "codegen-brass/brass_backend.h"
 #include "codegen-brass/il_to_brass_ast.h"
 #include "codegen-brass/il2mir/il_translator.h"
 #include "codegen-brass/module_tables.h"
@@ -110,16 +111,6 @@ bool parseDomainSpec(std::string_view spec, int32_t& lo, int32_t& hi) {
     if (!parseStrictI32(spec.substr(0, colon), lo)) return false;
     if (!parseStrictI32(spec.substr(colon + 1), hi)) return false;
     return lo <= hi;
-}
-
-const il::Function* findIlFnByName(const il::Module& mod, std::string_view name) {
-    for (const auto& f : mod.functions) {
-        if (!f.isExternal && !f.isEntryPoint && f.name == name) return &f;
-    }
-    for (const auto& f : mod.functions) {
-        if (!f.isExternal && !f.isEntryPoint && f.displayName == name) return &f;
-    }
-    return nullptr;
 }
 
 const brass::Function* findMirFnForIl(const brass::Module& mod, const il::Function& ilFn) {
@@ -549,12 +540,7 @@ int dispatchVerifyLoweringArgs(int argc, char** argv) {
             }
         }
 
-        std::vector<std::string> uniqueNames;
-        uniqueNames.reserve(postMod.functions.size());
-        for (size_t i = 0; i < postMod.functions.size(); ++i) {
-            const auto& f = postMod.functions[i];
-            uniqueNames.push_back(f.name.empty() ? ("fn_" + std::to_string(i)) : f.name);
-        }
+        const std::vector<std::string> uniqueNames = computeUniqueFunctionNames(postMod);
         il2mir::BronzeModuleAST ast = codegen::lowerToBrassAst(postMod, uniqueNames);
         il2mir::TranslatorOptions topts;
         topts.enable_optimizations = mirOpts;
@@ -578,27 +564,90 @@ int dispatchVerifyLoweringArgs(int argc, char** argv) {
 
         std::vector<FnVerifyRecord> records;
         std::vector<StagedCertPair> staged;
-        std::unordered_set<std::string> verifiedPostNames;
+        auto isUserFn = [](const il::Function& f) noexcept {
+            return !f.isExternal && !f.isEntryPoint;
+        };
+        const size_t nPre = preMod.functions.size();
+        const size_t nPost = postMod.functions.size();
+        std::vector<size_t> preToPost(nPre, nPost);
+        std::vector<bool> matchedPost(nPost, false);
         bool allOk = true;
 
-        for (const auto& preFn : preMod.functions) {
-            if (preFn.isExternal || preFn.isEntryPoint) continue;
+        // Pass 1: lock exact-index matches with identical (name, displayName).
+        for (size_t i = 0; i < nPre && i < nPost; ++i) {
+            const auto& preFn = preMod.functions[i];
+            const auto& cand = postMod.functions[i];
+            if (!isUserFn(preFn) || !isUserFn(cand)) continue;
+            if (cand.name == preFn.name && cand.displayName == preFn.displayName) {
+                preToPost[i] = i;
+                matchedPost[i] = true;
+            }
+        }
+        // Pass 2: exact (name, displayName) match when at least one is non-empty.
+        for (size_t i = 0; i < nPre; ++i) {
+            if (preToPost[i] < nPost) continue;
+            const auto& preFn = preMod.functions[i];
+            if (!isUserFn(preFn) || (preFn.name.empty() && preFn.displayName.empty())) continue;
+            for (size_t j = 0; j < nPost; ++j) {
+                if (matchedPost[j] || !isUserFn(postMod.functions[j])) continue;
+                const auto& cand = postMod.functions[j];
+                if (cand.name == preFn.name && cand.displayName == preFn.displayName) {
+                    preToPost[i] = j;
+                    matchedPost[j] = true;
+                    break;
+                }
+            }
+        }
+        // Pass 3: non-empty name match.
+        for (size_t i = 0; i < nPre; ++i) {
+            if (preToPost[i] < nPost) continue;
+            const auto& preFn = preMod.functions[i];
+            if (!isUserFn(preFn) || preFn.name.empty()) continue;
+            for (size_t j = 0; j < nPost; ++j) {
+                if (matchedPost[j] || !isUserFn(postMod.functions[j])) continue;
+                if (postMod.functions[j].name == preFn.name) {
+                    preToPost[i] = j;
+                    matchedPost[j] = true;
+                    break;
+                }
+            }
+        }
+        // Pass 4: non-empty displayName match.
+        for (size_t i = 0; i < nPre; ++i) {
+            if (preToPost[i] < nPost) continue;
+            const auto& preFn = preMod.functions[i];
+            if (!isUserFn(preFn) || preFn.displayName.empty()) continue;
+            for (size_t j = 0; j < nPost; ++j) {
+                if (matchedPost[j] || !isUserFn(postMod.functions[j])) continue;
+                const auto& cand = postMod.functions[j];
+                if (!cand.displayName.empty() && cand.displayName == preFn.displayName) {
+                    preToPost[i] = j;
+                    matchedPost[j] = true;
+                    break;
+                }
+            }
+        }
+
+        for (size_t preIdx = 0; preIdx < nPre; ++preIdx) {
+            const auto& preFn = preMod.functions[preIdx];
+            if (!isUserFn(preFn)) continue;
             const std::string displayName = preFn.displayName.empty() ? preFn.name : preFn.displayName;
             if (!fnFilter.empty() && preFn.name != fnFilter && preFn.displayName != fnFilter) continue;
 
             FnVerifyRecord rec;
             rec.name = displayName;
-            const il::Function* postFn = findIlFnByName(postMod, preFn.name);
-            if (!postFn) postFn = findIlFnByName(postMod, displayName);
-            if (!postFn) {
+            const size_t postIdx = preToPost[preIdx];
+            if (postIdx >= nPost) {
                 rec.diagnostic = "function removed by Bronze IL optimizer";
                 rec.fatalFailure = true;
                 allOk = false;
                 records.push_back(std::move(rec));
                 continue;
             }
-            verifiedPostNames.insert(postFn->name);
-            const brass::Function* mirFn = findMirFnForIl(*tr.module, *postFn);
+            const il::Function* postFn = &postMod.functions[postIdx];
+            const std::string& mirName = uniqueNames[postIdx];
+            const brass::Function* mirFn = mirName.empty() ? findMirFnForIl(*tr.module, *postFn)
+                                                           : tr.module->get_function(mirName);
             if (!mirFn) {
                 rec.diagnostic = "function missing in lowered Brass MIR module";
                 rec.fatalFailure = true;
@@ -738,7 +787,10 @@ int dispatchVerifyLoweringArgs(int argc, char** argv) {
                     rec.diagnostic = std::move(tdzDiag);
                 }
             } else if (!bundleDir.empty()) {
-                staged.push_back(StagedCertPair{displayName, verifyJsAst, std::move(jsIlCert),
+                const std::string bundleName =
+                    mirName.empty() ? (displayName.empty() ? ("fn_" + std::to_string(postIdx)) : displayName)
+                                    : mirName;
+                staged.push_back(StagedCertPair{bundleName, verifyJsAst, std::move(jsIlCert),
                                                 std::move(passCert), std::move(mirCert)});
             }
             records.push_back(std::move(rec));
@@ -746,9 +798,10 @@ int dispatchVerifyLoweringArgs(int argc, char** argv) {
 
         // Reject newly-synthesized user functions in postMod when verifying the whole module.
         if (fnFilter.empty()) {
-            for (const auto& postFn : postMod.functions) {
+            for (size_t postIdx = 0; postIdx < postMod.functions.size(); ++postIdx) {
+                const auto& postFn = postMod.functions[postIdx];
                 if (postFn.isExternal || postFn.isEntryPoint) continue;
-                if (verifiedPostNames.count(postFn.name) == 0) {
+                if (!matchedPost[postIdx]) {
                     FnVerifyRecord rec;
                     rec.name = postFn.displayName.empty() ? postFn.name : postFn.displayName;
                     rec.ok = false;
