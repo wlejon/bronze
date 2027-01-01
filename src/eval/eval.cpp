@@ -719,7 +719,11 @@ std::unique_ptr<CompiledScript> compileEntry(std::string_view entryText, bool en
     const bool persistentForNative =
         !evidence && allowNativeCache &&
         (options.livesForProcess || options.moduleHandleOut != nullptr || options.shareAcrossThreads ||
-         options.publishTopLevel);
+         options.publishTopLevel || options.livesWithFunctions);
+    // An import() of a path made at run time is kept with the modules it brings
+    // (an app's larger part, loaded once it is wanted); one that only binds what
+    // is loaded has nothing to build.
+    const auto worthBuilding = [&](size_t fnCount) { return !options.livesWithFunctions || fnCount > 1; };
     if (evidence && entryKnown) res->resName = detail::moduleResName(options, modOpts, in, entryText);
     const std::optional<cache::Digest> key =
         entryKnown ? codeCacheKey(options, modOpts, in, entryText, evidence) : std::nullopt;
@@ -748,8 +752,9 @@ std::unique_ptr<CompiledScript> compileEntry(std::string_view entryText, bool en
             if (persistentForNative && res->program && !diags.hasErrors()) {
                 ensureAtExitCompileStop();
                 const size_t fnCount = res->program->mirModule() ? res->program->mirModule()->function_count() : 0;
-                cache::scheduleNativeModuleBuild(options.codeCacheDir, options.codeCacheMaxBytes, *key,
-                                                 res->resName, entryText, options, in, fnCount);
+                if (worthBuilding(fnCount))
+                    cache::scheduleNativeModuleBuild(options.codeCacheDir, options.codeCacheMaxBytes, *key,
+                                                     res->resName, entryText, options, in, fnCount);
             }
             finishScript(*res, diags, hit.sources);
             reportProgress(options, "done", 1.0);
@@ -774,8 +779,9 @@ std::unique_ptr<CompiledScript> compileEntry(std::string_view entryText, bool en
                 !diags.hasErrors()) {
                 ensureAtExitCompileStop();
                 const size_t fnCount = res->program->mirModule() ? res->program->mirModule()->function_count() : 0;
-                cache::scheduleNativeModuleBuild(options.codeCacheDir, options.codeCacheMaxBytes, *key,
-                                                 res->resName, entryText, options, in, fnCount);
+                if (worthBuilding(fnCount))
+                    cache::scheduleNativeModuleBuild(options.codeCacheDir, options.codeCacheMaxBytes, *key,
+                                                     res->resName, entryText, options, in, fnCount);
             }
         }
     }
