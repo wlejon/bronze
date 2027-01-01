@@ -28,6 +28,27 @@ struct CertifiedTypedArrayParam {
     uint32_t length = 0;
 };
 
+/// Contract declaring that source parameter `paramIndex` may hold any enabled
+/// NaN-boxed primitive JS value (Number in `[domainMin, domainMax]`, Bool,
+/// `undefined`, or `null`).
+struct CertifiedDynamicParam {
+    uint32_t paramIndex = 0;
+    bool allowNumber = true;
+    bool allowBool = true;
+    bool allowUndefined = true;
+    bool allowNull = true;
+};
+
+/// Contract declaring a captured environment slot at `(depth, index)` reachable
+/// from implicit parameter 0 (`__env`). When `initialized == false`, the slot
+/// starts with `BRONZE_ABI_UNINITIALIZED_BITS` (TDZ sentinel).
+struct CertifiedEnvSlot {
+    uint32_t depth = 0;
+    uint32_t index = 0;
+    bool initialized = true;
+    bool isDynamic = false;  // false: numeric i32 in [domainMin, domainMax]; true: NaN-boxed primitive
+};
+
 /// Options for certified Bronze IL pass TV (`IL_before == IL_after`) and
 /// certified Bronze IL == Brass MIR lowering TV (`codegen-brass` / `il2mir`).
 struct CertifiedIlTvOptions {
@@ -50,6 +71,12 @@ struct CertifiedIlTvOptions {
     uint32_t loopUnrollBound = 8;
     /// Optional TypedArray parameter contracts (0-based source parameter index).
     std::vector<CertifiedTypedArrayParam> typedArrayParams;
+    /// Optional dynamic NaN-boxed primitive parameter contracts (0-based source param index).
+    std::vector<CertifiedDynamicParam> dynamicParams;
+    /// Optional captured environment record slot contracts reachable from `__env` (param 0).
+    std::vector<CertifiedEnvSlot> envSlots;
+    /// Allow `try`/`catch` handlers, `throw`, `exc.take`, and `invoke`/`landing_pad`.
+    bool allowExceptions = false;
 };
 
 /// Certified Bronze IL optimizer pass translation validation (`beforeFn == afterFn`)

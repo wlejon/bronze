@@ -51,6 +51,8 @@ bronze_add_module(check
         prove_signed_limbs.cpp
         prove_to_primitive.cpp
         prove_il_mir_equiv.cpp
+        prove_il_mir_rich.cpp
+        prove_il_mir_rich_il.cpp
         js_compare.cpp
         js_compare_steps.cpp
         js_export.cpp

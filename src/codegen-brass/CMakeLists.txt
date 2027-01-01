@@ -152,6 +152,7 @@ if(BRONZE_BUILD_TESTS)
     add_executable(bronze_il_mir_tv_tests
         il_mir_tv_tests.cpp
         il_mir_tv_math_calls_tests.cpp
+        il_mir_tv_rich_tests.cpp
         operator_proof_tests.cpp
         property_proof_tests.cpp
         define_proof_tests.cpp

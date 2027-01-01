@@ -1,4 +1,5 @@
 #include "check/prove_il_mir_equiv.h"
+#include "check/prove_il_mir_rich.h"
 
 #include "abi/bronze_abi.h"
 #include "abi/bronze_abi_layout.h"
@@ -806,6 +807,9 @@ CertifiedMirEquivResult proveIlPassEquivCertified(
     const il::Module& afterMod, const il::Function& afterFn,
     const CertifiedIlTvOptions& opts) {
 
+    if (usesRichIlMirTv(opts)) {
+        return proveRichIlPassEquivCertified(beforeMod, beforeFn, afterMod, afterFn, opts);
+    }
     BuiltIlPassQuery q = buildIlPassQuery(beforeMod, beforeFn, afterMod, afterFn, opts);
     const CertifiedMirEquivOptions copts = toBrassCertOpts(opts);
     if (q.earlyStatus != BrassEquivStatus::ProvenEquivalent) {
@@ -825,6 +829,9 @@ bool verifyIlPassCertificate(
     const il::Module& afterMod, const il::Function& afterFn,
     const CertifiedMirEquivResult& cert, const CertifiedIlTvOptions& opts, std::string* errOut) {
 
+    if (usesRichIlMirTv(opts)) {
+        return verifyRichIlPassCertificate(beforeMod, beforeFn, afterMod, afterFn, cert, opts, errOut);
+    }
     BuiltIlPassQuery q = buildIlPassQuery(beforeMod, beforeFn, afterMod, afterFn, opts);
     if (q.earlyStatus != BrassEquivStatus::ProvenEquivalent) {
         return fail_cert(errOut, "re-derived Bronze IL pass query failed: " + q.earlyDiag);
@@ -839,6 +846,9 @@ CertifiedMirEquivResult proveIlToBrassMirEquivCertified(
     const il::Module& ilMod, const il::Function& ilFn,
     const brass::Function& mirFn, const CertifiedIlTvOptions& opts) {
 
+    if (usesRichIlMirTv(opts)) {
+        return proveRichIlToBrassMirEquivCertified(ilMod, ilFn, mirFn, opts);
+    }
     BuiltIlMirQuery q = buildIlToBrassMirQuery(ilMod, ilFn, mirFn, opts);
     const CertifiedMirEquivOptions copts = toBrassCertOpts(opts);
     if (q.earlyStatus != BrassEquivStatus::ProvenEquivalent) {
@@ -858,6 +868,9 @@ bool verifyIlToBrassMirCertificate(
     const brass::Function& mirFn, const CertifiedMirEquivResult& cert,
     const CertifiedIlTvOptions& opts, std::string* errOut) {
 
+    if (usesRichIlMirTv(opts)) {
+        return verifyRichIlToBrassMirCertificate(ilMod, ilFn, mirFn, cert, opts, errOut);
+    }
     BuiltIlMirQuery q = buildIlToBrassMirQuery(ilMod, ilFn, mirFn, opts);
     if (q.earlyStatus != BrassEquivStatus::ProvenEquivalent) {
         return fail_cert(errOut, "re-derived Bronze IL == Brass MIR query failed: " + q.earlyDiag);
