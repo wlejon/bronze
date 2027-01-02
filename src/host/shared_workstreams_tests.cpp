@@ -328,6 +328,59 @@ TEST_CASE("Native code-cache emits .mod image, hits, falls back on re-entry, and
     removeTempDir(root);
 }
 
+TEST_CASE("buildCodeCacheEntry builds .bzc and .mod that compileScript hits via codeCacheBrought") {
+    ensureInitialized();
+    const fs::path root = makeTempDir("bronze_offline_code_cache_");
+    const fs::path appDir = root / "app";
+    const fs::path broughtDir = root / "brought";
+    const fs::path emptyCache = root / "empty_cache";
+    fs::create_directories(appDir);
+    fs::create_directories(broughtDir);
+    fs::create_directories(emptyCache);
+    std::ofstream(appDir / "dep.js") << "export function add(a, b) { return a + b; }\n";
+    const std::string src = "import { add } from './dep.js';\nglobalThis.__offlineSum = add(19, 23);\n";
+    const fs::path entry = appDir / "main.js";
+    std::ofstream(entry) << src;
+
+    bronze::eval::EvalOptions opts;
+    opts.filename = entry.string();
+    opts.entryResolvesAs = entry;
+    opts.moduleRegistry = true;
+    opts.publishEntry = true;
+    opts.livesForProcess = true;
+    opts.retainSource = true;
+    opts.codeCacheDir = broughtDir.string();
+    opts.codeCacheMaxBytes = UINT64_MAX;
+    opts.externalModulesCaptured = true;
+    opts.buildThreads = 2;
+
+    const auto built = bronze::eval::buildCodeCacheEntry(src, opts);
+    REQUIRE_MESSAGE(built.success, built.errorMessage);
+    CHECK_FALSE(built.current);
+    CHECK(countFilesWithSuffix(broughtDir, ".bzc") == 1);
+    CHECK(countFilesWithSuffix(broughtDir, nativeModExt()) == 1);
+
+    const auto again = bronze::eval::buildCodeCacheEntry(src, opts);
+    REQUIRE_MESSAGE(again.success, again.errorMessage);
+    CHECK(again.current);
+    CHECK(again.keyHex == built.keyHex);
+
+    bronze::eval::EvalOptions runOpts = opts;
+    runOpts.codeCacheDir = emptyCache.string();
+    runOpts.codeCacheBrought = broughtDir.string();
+    auto hit = bronze::eval::compileScript(src, runOpts);
+    REQUIRE(hit != nullptr);
+    REQUIRE(hit->success);
+    CHECK(hit->cacheStatus == bronze::eval::CodeCacheStatus::Hit);
+    CHECK(hit->cacheNote == "came with the program");
+    CHECK(hit->nativeModule != nullptr);
+    const auto res = bronze::eval::runCompiledScript(std::move(hit), runOpts);
+    CHECK_FALSE(res.thrown);
+    CHECK(bronze::embed::toDouble(bronze::embed::globalValue("__offlineSum").value) == 42.0);
+
+    removeTempDir(root);
+}
+
 TEST_CASE("freedWithThreads: a shared program goes with the last thread that runs it, and a buffer with its thread") {
     ensureInitialized();
     bronze::eval::EvalOptions opts;

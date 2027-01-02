@@ -268,6 +268,22 @@ BRONZE_EMBED_API int nativeBuildsInFlight();
 // main(), or the process it starts would be another copy of the program.
 BRONZE_EMBED_API void serveNativeBuilds(int argc, char** argv, const char* argument);
 
+// Result of a synchronous compile-only code-cache build (buildCodeCacheEntry).
+struct CodeCacheBuildResult {
+    bool success = false;
+    bool current = false;        // valid .bzc and .mod already existed
+    bool skippedNative = false;  // e.g. livesWithFunctions with <= 1 function
+    std::string keyHex;
+    std::string errorMessage;
+    std::vector<std::string> filesRead;
+    std::vector<std::string> publishedModules;
+    size_t functionCount = 0;
+};
+
+// Synchronously builds `<options.codeCacheDir>/<key>.bzc` and `.mod.<ext>`
+// with the exact same key as `compileScript`, without executing the program.
+BRONZE_EMBED_API CodeCacheBuildResult buildCodeCacheEntry(std::string_view source, const EvalOptions& options);
+
 // Destroys every retained program.
 BRONZE_EMBED_API void clearRetainedPrograms();
 

@@ -842,6 +842,14 @@ std::unique_ptr<ast::Module> linked(Graph& graph, SourceSet& sources, Diagnostic
     // In steps too: what does not link is said before anything runs.
     const bool links = linkGraph(graph, sources, diags, *merged);
     if (!links && options.plan) *options.plan = {};
+    if (links && !inSteps && options.dependencyLog && graph.publishModules) {
+        for (const uint16_t id : graph.evaluationOrder) {
+            const ModuleFile& file = *graph.modules[id];
+            if (!file.isExternal && (id != 0 || graph.publishEntry)) {
+                options.dependencyLog->publishedModules.push_back(file.displayName);
+            }
+        }
+    }
     return links && !inSteps ? std::move(merged) : nullptr;
 }
 

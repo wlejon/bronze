@@ -58,8 +58,9 @@ std::string nativeEntrySymbolFor(uint64_t bzcChecksum) {
     }
     return out;
 }
+#endif
 
-bool readBzcChecksum(const fs::path& bzcPath, const Digest& expectedKey, uint64_t& outChecksum) {
+bool readBzcChecksumImpl(const fs::path& bzcPath, const Digest& expectedKey, uint64_t& outChecksum) {
     std::ifstream in(bzcPath, std::ios::binary);
     if (!in) return false;
     char buf[kHeaderSize];
@@ -80,6 +81,8 @@ bool readBzcChecksum(const fs::path& bzcPath, const Digest& expectedKey, uint64_
     outChecksum = checksum;
     return true;
 }
+
+#if defined(BRONZE_EMBED_SHARED_BUILD)
 
 std::chrono::milliseconds nativeBuildGraceDelay(size_t functionCount) {
     if (const char* env = std::getenv("BRONZE_CODE_CACHE_NATIVE_DELAY_MS")) {
@@ -156,7 +159,7 @@ std::unique_ptr<il::Module> optimizedProgram(const NativeBuildJob& job, const st
 
     opt::OptimizeOptions optOptions;
     optOptions.diags = &diags;
-    optOptions.threads = nativeBuildThreads();
+    optOptions.threads = job.options.buildThreads > 0 ? job.options.buildThreads : nativeBuildThreads();
     optOptions.cancel = cancel;
     optOptions.speculate.staticFallback = true;
     optOptions.speculate.hostFastLookup = &runtime::rtLookupHostFastDesc;
@@ -165,9 +168,13 @@ std::unique_ptr<il::Module> optimizedProgram(const NativeBuildJob& job, const st
     return ilModule;
 }
 
-bool buildOneNativeModuleUnguarded(const NativeBuildJob& job, const std::atomic<bool>* cancel) {
+bool buildOneNativeModuleUnguarded(const NativeBuildJob& job, const std::atomic<bool>* cancel,
+                                   std::string* errorOut) {
     const auto cancelled = [&] { return cancel && cancel->load(std::memory_order_acquire); };
-    if (cancelled()) return false;
+    if (cancelled()) {
+        if (errorOut) *errorOut = "cancelled";
+        return false;
+    }
     const fs::path finalPath = nativeModuleFile(job.dir, job.key);
     const std::string entrySym = nativeEntrySymbolFor(job.bzcChecksum);
     std::error_code ec;
@@ -180,10 +187,12 @@ bool buildOneNativeModuleUnguarded(const NativeBuildJob& job, const std::atomic<
         int shown = 0;
         for (const Diagnostic& d : diags.all()) {
             if (d.severity != Severity::Error) continue;
+            if (errorOut && errorOut->empty()) *errorOut = d.message;
             if (shown++ == 3) break;
             std::fprintf(stderr, "bronze: code cache: native module for %s not built: %s\n",
                          job.options.filename.c_str(), d.message.c_str());
         }
+        if (errorOut && errorOut->empty()) *errorOut = "native module build failed";
         return false;
     };
     // By what the runs before this one called (the entry's warm list).
@@ -219,7 +228,7 @@ bool buildOneNativeModuleUnguarded(const NativeBuildJob& job, const std::atomic<
     backend.setHostGlobals(job.inputs.hostGlobals);
     backend.setEmitDebugInfo(job.options.emitDebugInfo);
     backend.setDirectJsCalls(true);
-    backend.setBuildThreads(nativeBuildThreads());
+    backend.setBuildThreads(job.options.buildThreads > 0 ? job.options.buildThreads : nativeBuildThreads());
     backend.setCancelFlag(cancel);
     backend.setHarvestEvidence(false);
 
@@ -247,6 +256,7 @@ bool buildOneNativeModuleUnguarded(const NativeBuildJob& job, const std::atomic<
         std::string openErr;
         void* warm = bronze::eval::detail::openModuleImage(tmpPath, openErr);
         if (!warm) {
+            if (errorOut) *errorOut = openErr.empty() ? "failed to open built native module" : openErr;
             fs::remove(tmpPath, ec);
             return false;
         }
@@ -256,7 +266,8 @@ bool buildOneNativeModuleUnguarded(const NativeBuildJob& job, const std::atomic<
 
     // Guard against races where a newer .bzc overwrote the cache while we built.
     uint64_t curChecksum = 0;
-    if (!readBzcChecksum(entryFile(job.dir, job.key), job.key, curChecksum) || curChecksum != job.bzcChecksum) {
+    if (!readBzcChecksumImpl(entryFile(job.dir, job.key), job.key, curChecksum) || curChecksum != job.bzcChecksum) {
+        if (errorOut) *errorOut = "cache entry changed while building native module";
         fs::remove(tmpPath, ec);
         return false;
     }
@@ -269,7 +280,9 @@ bool buildOneNativeModuleUnguarded(const NativeBuildJob& job, const std::atomic<
         // On Windows, another process may have published and mapped finalPath.
         std::error_code rmEc;
         fs::remove(tmpPath, rmEc);
-        return fs::is_regular_file(finalPath, rmEc);
+        if (fs::is_regular_file(finalPath, rmEc)) return true;
+        if (errorOut) *errorOut = "failed to move native module into place: " + ec.message();
+        return false;
     }
     dropOptimized(job.dir, job.key);
     requestTrim(job.dir, job.maxBytes, job.key.hex(), diskBytes(modSize));
@@ -281,13 +294,16 @@ bool buildOneNativeModuleUnguarded(const NativeBuildJob& job, const std::atomic<
 // and the program keeps its JIT code. It runs on the builder's own thread,
 // where an uncaught exception would end the process. The failure is reported
 // on stderr so the compiler bug is still seen.
-bool buildOneNativeModule(const NativeBuildJob& job, const std::atomic<bool>* cancel = nullptr) {
+bool buildOneNativeModule(const NativeBuildJob& job, const std::atomic<bool>* cancel = nullptr,
+                          std::string* errorOut = nullptr) {
     try {
-        return buildOneNativeModuleUnguarded(job, cancel);
+        return buildOneNativeModuleUnguarded(job, cancel, errorOut);
     } catch (const std::exception& e) {
+        if (errorOut) *errorOut = e.what();
         std::fprintf(stderr, "bronze: code cache: native module for %s not built: %s\n",
                      job.options.filename.c_str(), e.what());
     } catch (...) {
+        if (errorOut) *errorOut = "unknown exception";
         std::fprintf(stderr, "bronze: code cache: native module for %s not built: unknown exception\n",
                      job.options.filename.c_str());
     }
@@ -296,8 +312,9 @@ bool buildOneNativeModule(const NativeBuildJob& job, const std::atomic<bool>* ca
 
 }  // namespace
 
-bool detail::buildNativeModuleHere(const NativeBuildJob& job, const std::atomic<bool>* cancel) {
-    return buildOneNativeModule(job, cancel);
+bool detail::buildNativeModuleHere(const NativeBuildJob& job, const std::atomic<bool>* cancel,
+                                   std::string* errorOut) {
+    return buildOneNativeModule(job, cancel, errorOut);
 }
 
 namespace {
@@ -396,8 +413,12 @@ NativeBuilder& nativeBuilder() {
 
 }  // namespace
 
+bool detail::readBzcChecksum(const fs::path& bzcPath, const Digest& expectedKey, uint64_t& outChecksum) {
+    return readBzcChecksumImpl(bzcPath, expectedKey, outChecksum);
+}
+
 #if !defined(BRONZE_EMBED_SHARED_BUILD)
-bool detail::buildNativeModuleHere(const NativeBuildJob&, const std::atomic<bool>*) { return false; }
+bool detail::buildNativeModuleHere(const NativeBuildJob&, const std::atomic<bool>*, std::string*) { return false; }
 #endif
 
 bool nativeCodeCacheEnabled() {
@@ -484,7 +505,7 @@ void scheduleNativeModuleBuild(const std::string& dir, uint64_t maxBytes, const 
 #if defined(BRONZE_EMBED_SHARED_BUILD)
     if (!nativeCodeCacheEnabled() || dir.empty()) return;
     uint64_t bzcChecksum = 0;
-    if (!readBzcChecksum(entryFile(dir, key), key, bzcChecksum)) return;
+    if (!readBzcChecksumImpl(entryFile(dir, key), key, bzcChecksum)) return;
     const std::string entrySym = nativeEntrySymbolFor(bzcChecksum);
 
     const char* waitEnv = std::getenv("BRONZE_CODE_CACHE_NATIVE_WAIT");

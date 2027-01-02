@@ -3,11 +3,13 @@
 
 #include <doctest/doctest.h>
 
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <string>
 
 #include "embed/embed.h"
+#include "eval/code_cache.h"
 #include "eval/eval.h"
 #include "eval/native_build.h"
 
@@ -95,5 +97,57 @@ TEST_CASE("a cached program is not served once the host refuses a file it was bu
     CHECK_FALSE(third->success);
     stopBackgroundCompiles();
     std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE("buildCodeCacheEntry builds a brought entry that compileScript hits natively") {
+    if (!cache::nativeCodeCacheEnabled()) return;
+    const fs::path root = fs::temp_directory_path() / "bronze_cache_build_offline";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "app");
+    fs::create_directories(root / "brought");
+    fs::create_directories(root / "empty_cache");
+    std::ofstream(root / "app" / "dep.js") << "export function add(a, b) { return a + b; }\n";
+    const std::string src = "import { add } from './dep.js';\nadd(20, 22);\n";
+    const std::string entry = (root / "app" / "main.js").string();
+    std::ofstream(root / "app" / "main.js") << src;
+
+    EvalOptions opts;
+    opts.filename = entry;
+    opts.entryResolvesAs = root / "app" / "main.js";
+    opts.moduleRegistry = true;
+    opts.publishEntry = true;
+    opts.livesForProcess = true;
+    opts.retainSource = true;
+    opts.codeCacheDir = (root / "brought").string();
+    opts.codeCacheMaxBytes = UINT64_MAX;
+    opts.externalModulesCaptured = true;
+    opts.buildThreads = 2;
+
+    const CodeCacheBuildResult built = buildCodeCacheEntry(src, opts);
+    REQUIRE_MESSAGE(built.success, built.errorMessage);
+    CHECK_FALSE(built.current);
+    CHECK_FALSE(built.keyHex.empty());
+    CHECK(built.filesRead.size() >= 1);
+    CHECK(built.publishedModules.size() >= 1);
+
+    // Re-running is a no-op returning current=true.
+    const CodeCacheBuildResult again = buildCodeCacheEntry(src, opts);
+    REQUIRE_MESSAGE(again.success, again.errorMessage);
+    CHECK(again.current);
+    CHECK(again.keyHex == built.keyHex);
+
+    // A launch pointing at `brought` hits the native module directly.
+    EvalOptions runOpts = opts;
+    runOpts.codeCacheDir = (root / "empty_cache").string();
+    runOpts.codeCacheBrought = (root / "brought").string();
+    const auto hit = compileScript(src, runOpts);
+    REQUIRE(hit->success);
+    CHECK(hit->cacheStatus == CodeCacheStatus::Hit);
+    CHECK(hit->cacheNote == "came with the program");
+    CHECK(hit->nativeModule != nullptr);
+
+    stopBackgroundCompiles();
     fs::remove_all(root, ec);
 }

@@ -14,6 +14,7 @@
 
 #include "abi/bronze_abi.h"
 #include "eval/eval.h"
+#include "eval/eval_internal.h"
 #include "il/serialize.h"
 #include "selfhost/selfhost_library.h"
 #include "support/timings.h"
@@ -551,6 +552,87 @@ bool load(const std::string& dir, const Digest& key, std::string_view entryText,
 
     std::error_code ec;
     std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now(), ec);
+    return true;
+}
+
+bool detail::inspectEntry(const std::string& dir, const Digest& key, std::string_view entryText,
+                          const std::vector<modules::ModuleRoot>& moduleRoots,
+                          const modules::ModuleAccessCheck& accessCheck, uint64_t& outChecksum,
+                          std::vector<std::string>& outFilesRead, bool& outHasValidNative, std::string& why) {
+    outChecksum = 0;
+    outFilesRead.clear();
+    outHasValidNative = false;
+    const std::filesystem::path path = detail::entryFile(dir, key);
+    std::string bytes;
+    if (!detail::readWholeFile(path, bytes)) {
+        why = "no entry";
+        return false;
+    }
+    detail::Cursor h(bytes);
+    const uint32_t magic = h.u32();
+    const uint32_t version = h.u32();
+    const uint32_t abi = h.u32();
+    (void)h.u32();
+    const uint64_t keyLo = h.u64();
+    const uint64_t keyHi = h.u64();
+    const uint64_t payloadLen = h.u64();
+    const uint64_t checksum = h.u64();
+    if (!h.ok() || magic != detail::kMagic || version != detail::kVersion || abi != BRONZE_ABI_FINGERPRINT ||
+        keyLo != key.lo || keyHi != key.hi || payloadLen != bytes.size() - detail::kHeaderSize) {
+        why = "invalid or stale header";
+        return false;
+    }
+    const std::string_view payload = std::string_view(bytes).substr(detail::kHeaderSize);
+    if (hashBytes(payload).lo != checksum) {
+        why = "checksum mismatch";
+        return false;
+    }
+    detail::Cursor c(payload);
+    (void)c.str();  // resName
+    detail::Provenance prov;
+    const bool provOk = detail::readProvenance(c, prov);
+    (void)c.str();  // ilBytes
+    if (!provOk || !c.ok() || !c.atEnd() || prov.files.empty()) {
+        why = "malformed entry";
+        return false;
+    }
+    if (hashBytes(entryText) != prov.files[0].digest) {
+        why = "entry changed";
+        return false;
+    }
+    if (accessCheck) {
+        for (const auto* list : {&prov.deps.filesRead, &prov.deps.typeFilesRead}) {
+            for (const std::string& read : *list) {
+                if (!accessCheck(std::filesystem::path(read)).empty()) {
+                    why = "a module it reads is refused";
+                    return false;
+                }
+            }
+        }
+    }
+    if (!detail::verifyProvenance(prov, entryText, moduleRoots, nullptr, why)) return false;
+    outChecksum = checksum;
+    outFilesRead = prov.deps.filesRead;
+
+#if defined(BRONZE_EMBED_SHARED_BUILD)
+    if (nativeCodeCacheEnabled()) {
+        const std::filesystem::path modPath = detail::nativeModuleFile(dir, key);
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(modPath, ec)) {
+            static constexpr char kHex[] = "0123456789abcdef";
+            std::string entrySym = "bronze_u_";
+            for (int i = 15; i >= 0; --i) entrySym.push_back(kHex[(checksum >> (i * 4)) & 0xFu]);
+            std::string err;
+            if (void* image = bronze::eval::detail::openModuleImage(modPath, err)) {
+                const auto* stamp = static_cast<const uint32_t*>(
+                    bronze::eval::detail::moduleImageSymbol(image, entrySym + "_abi_fingerprint"));
+                void* entry = bronze::eval::detail::moduleImageSymbol(image, entrySym);
+                outHasValidNative = stamp && *stamp == BRONZE_ABI_FINGERPRINT && entry != nullptr;
+                bronze::eval::detail::closeModuleImage(image);
+            }
+        }
+    }
+#endif
     return true;
 }
 

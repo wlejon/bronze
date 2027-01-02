@@ -66,6 +66,11 @@ cache::Digest programKey(std::string_view processMaterial, const EvalOptions& op
                          std::string_view entryText, bool withFeedback = true,
                          std::vector<cache::KeyPart>* parts = nullptr);
 
+// The code-cache key of a compile (code_cache.h), or nullopt when caching is
+// off or this binary cannot be identified.
+std::optional<cache::Digest> codeCacheKey(const EvalOptions& options, const modules::ModuleOptions& modOpts,
+                                          const CompileInputs& in, std::string_view entryText, bool harvest);
+
 // The name a module's trailing expression's value is kept under: a function
 // of its key without the profile (programKey, `withFeedback` false, under the
 // module material), so a build on a harvest, the build it was harvested from

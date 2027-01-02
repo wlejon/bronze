@@ -108,6 +108,9 @@ struct DependencyLog {
     // Files read only for the types they declare: none of their code is in
     // the program, but the host is asked before each is read all the same.
     std::vector<std::string> typeFilesRead;
+    // In-memory only (not stored in .bzc): modules published to the realm's
+    // registry when linked with publishModules (offline code-cache builder).
+    std::vector<std::string> publishedModules;
     // Which non-code extensions a specifier could name (ModuleOptions).
     std::vector<std::string> extraExtensions;
     bool usedCustomLoader = false;

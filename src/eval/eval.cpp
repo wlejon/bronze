@@ -244,23 +244,6 @@ std::string sharedProgramKey(const EvalOptions& options,
     return key;
 }
 
-// The code-cache key of a compile (code_cache.h says what goes in), or none
-// when the options ask for no cache or this binary cannot be identified. A
-// compile to be harvested (`harvest`) keeps IL a module build lowers (the
-// ahead-of-time front end, the self-hosted library, the module's result
-// name), so its entry is keyed apart: the environment part adds "harvest"
-// and the module material (code_cache.h moduleKeyMaterial), and the two
-// kinds of entry never serve each other.
-std::optional<cache::Digest> codeCacheKey(const EvalOptions& options, const modules::ModuleOptions& modOpts,
-                                          const CompileInputs& in, std::string_view entryText, bool harvest) {
-    if (options.codeCacheDir.empty()) return std::nullopt;
-    const std::string& process = cache::processKeyMaterial();
-    if (process.empty()) return std::nullopt;
-    if (!harvest) return detail::programKey(process, options, modOpts, in, entryText);
-    const std::string material = process + "|harvest|" + cache::moduleKeyMaterial();
-    return detail::programKey(material, options, modOpts, in, entryText);
-}
-
 // Where a compile that missed the cache stores what it lowered.
 struct CacheStore {
     const std::string* dir = nullptr;
@@ -726,7 +709,7 @@ std::unique_ptr<CompiledScript> compileEntry(std::string_view entryText, bool en
     const auto worthBuilding = [&](size_t fnCount) { return !options.livesWithFunctions || fnCount > 1; };
     if (evidence && entryKnown) res->resName = detail::moduleResName(options, modOpts, in, entryText);
     const std::optional<cache::Digest> key =
-        entryKnown ? codeCacheKey(options, modOpts, in, entryText, evidence) : std::nullopt;
+        entryKnown ? detail::codeCacheKey(options, modOpts, in, entryText, evidence) : std::nullopt;
     if (key) {
         // Deterministic, so the name the stored IL carries is the name this
         // compile would have chosen.

@@ -11,6 +11,7 @@ bronze_add_module(eval
         jit_tier2_snapshot.cpp
         jit_osr_entry.cpp
         code_cache.cpp
+        code_cache_build.cpp
         code_cache_trim.cpp
         code_cache_native.cpp
         native_build_process.cpp

@@ -366,6 +366,16 @@ cache::Digest programKey(std::string_view processMaterial, const EvalOptions& op
     return k.finish();
 }
 
+std::optional<cache::Digest> codeCacheKey(const EvalOptions& options, const modules::ModuleOptions& modOpts,
+                                          const CompileInputs& in, std::string_view entryText, bool harvest) {
+    if (options.codeCacheDir.empty()) return std::nullopt;
+    const std::string& process = cache::processKeyMaterial();
+    if (process.empty()) return std::nullopt;
+    if (!harvest) return programKey(process, options, modOpts, in, entryText);
+    const std::string material = process + "|harvest|" + cache::moduleKeyMaterial();
+    return programKey(material, options, modOpts, in, entryText);
+}
+
 std::string moduleResName(const EvalOptions& options, const modules::ModuleOptions& modOpts,
                           const CompileInputs& in, std::string_view entryText) {
     const cache::Digest key =

@@ -92,4 +92,15 @@ void storeOptimized(const std::string& dir, uint64_t maxBytes, const Digest& key
 void dropOptimized(const std::string& dir, const Digest& key);
 void requestTrim(const std::string& dir, uint64_t maxBytes, const std::string& keep, uint64_t storedBytes);
 
+// Reads and verifies an entry's header checksum against `expectedKey`.
+bool readBzcChecksum(const std::filesystem::path& bzcPath, const Digest& expectedKey, uint64_t& outChecksum);
+
+// Validates `<dir>/<key>.bzc` and checks whether `<dir>/<key>.mod.<ext>` is
+// present and valid (matching ABI fingerprint + entry symbol) without keeping
+// the native image mapped.
+bool inspectEntry(const std::string& dir, const Digest& key, std::string_view entryText,
+                  const std::vector<modules::ModuleRoot>& moduleRoots,
+                  const modules::ModuleAccessCheck& accessCheck, uint64_t& outChecksum,
+                  std::vector<std::string>& outFilesRead, bool& outHasValidNative, std::string& why);
+
 }  // namespace bronze::eval::cache::detail

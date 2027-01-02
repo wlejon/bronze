@@ -41,8 +41,10 @@ struct NativeBuildJob {
 };
 
 // Builds `job` in this process, on the calling thread and the threads kept for
-// such work. True when the module is there; why not is said on stderr.
-bool buildNativeModuleHere(const NativeBuildJob& job, const std::atomic<bool>* cancel);
+// such work. True when the module is there; why not is said on stderr and, if
+// `errorOut` is non-null, written there as well.
+bool buildNativeModuleHere(const NativeBuildJob& job, const std::atomic<bool>* cancel,
+                           std::string* errorOut = nullptr);
 
 // Everything of `job` that decides what is built, and back. What is read back
 // is proved the same program by its key (runNativeBuild).
