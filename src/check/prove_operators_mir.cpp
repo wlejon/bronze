@@ -222,11 +222,11 @@ private:
     bool modelCall(const brass::Instruction* call, const std::vector<Node>& args, Node& cond,
                    std::vector<SymStore>& stores, Node& result) {
         if (call->opcode() != brass::Opcode::invoke) return modelPlainCall(call, args, cond, stores, result);
-        escaped_ = anyRaised();
+        const Node outerEscaped = std::exchange(escaped_, t_.any(escaped_, anyRaised()));
         const auto outer = std::exchange(raised_, {t_.no(), t_.no(), t_.no()});
         const Node outerThrown = thrown_;
         const bool modelled = modelPlainCall(call, args, cond, stores, result);
-        escaped_ = t_.no();
+        escaped_ = outerEscaped;
         caught_ = anyRaised();
         caughtValue_ = std::exchange(thrown_, outerThrown);
         raised_ = outer;
@@ -285,9 +285,16 @@ private:
         const brass::Function* callee =
             call->opcode() != brass::Opcode::patchable_call && module && !name.empty() ? module->get_function(name)
                                                                                        : nullptr;
+        const bool isSharedOperator =
+            name == "__bronze_shared_add" || name == "__bronze_shared_sub" || name == "__bronze_shared_mul" ||
+            name == "__bronze_shared_div" || name == "__bronze_shared_rel_lt" || name == "__bronze_shared_rel_le" ||
+            name == "__bronze_shared_rel_gt" || name == "__bronze_shared_rel_ge" || name == "__bronze_shared_truthy" ||
+            name == "__bronze_shared_strict_eq";
         const bool inlined = callee && !callee->blocks().empty() &&
-                             (name.find("loose_eq") != std::string_view::npos || name.find("bronze_rel_") != std::string_view::npos);
-        if (!inlined || depth_ == 4 || args.size() != callee->param_count()) {
+                             (name.find("loose_eq") != std::string_view::npos ||
+                              name.find("bronze_rel_") != std::string_view::npos ||
+                              isSharedOperator);
+        if (!inlined || depth_ == 4 || args.size() != callee->param_count() || call->type() != callee->return_type()) {
             // Not this proof's business, so it must not be reached.
             strayCall_ = t_.any(strayCall_, here);
             strayNames_ += (strayNames_.empty() ? "" : ", ") + std::string(name);

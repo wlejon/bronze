@@ -12,6 +12,8 @@
 #include "il_lowering.h"
 #include "il_lowering_dynamic.h"
 
+#include <cctype>
+#include <cerrno>
 #include <cstdlib>
 #include <initializer_list>
 #include <iterator>
@@ -369,11 +371,21 @@ bool IlLowering::aot_shared_eligible_for(const BronzeFunction& fn_ast) const {
         (fn_ast.is_toplevel && fn_ast.name.rfind("main.seg", 0) != 0)) {
         return false;
     }
-    constexpr size_t kAotSharedMinInsts = 64;
+    constexpr size_t kDefaultAotSharedMinInsts = 24;
+    static const size_t min_insts = []() -> size_t {
+        const char* env = std::getenv("BRONZE_AOT_SHARED_MIN_INSTS");
+        if (env != nullptr && std::isdigit(static_cast<unsigned char>(env[0]))) {
+            errno = 0;
+            char* end = nullptr;
+            const unsigned long long val = std::strtoull(env, &end, 10);
+            if (errno == 0 && end != env && *end == '\0') return static_cast<size_t>(val);
+        }
+        return kDefaultAotSharedMinInsts;
+    }();
     size_t total = 0;
     for (const BronzeBlock& blk : fn_ast.blocks) {
         total += blk.instructions.size();
-        if (total >= kAotSharedMinInsts) return true;
+        if (total >= min_insts) return true;
     }
     return false;
 }

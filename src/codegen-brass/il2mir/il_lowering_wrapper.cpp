@@ -13,6 +13,7 @@ bool IlLowering::emit_wrapper(const BronzeFunction& fn_ast, Module& mod, const s
 
     Builder b(mod);
     b.set_function(wfn);
+    b.set_const_reuse(true);
 
     BasicBlock* bb = b.append_block("entry");
     Value* raw_env = b.add_block_param(bb, Type::i64());

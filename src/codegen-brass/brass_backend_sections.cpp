@@ -479,8 +479,14 @@ void emitPcTablesAndCodeRanges(
     auto encodeStackMapFor = [&](size_t idx) {
         const auto& fnMap = stackMapFns[idx];
         if (fnMap.records.empty()) return;
+        // bronze_code_range supplies code_start/code_size and lookup never
+        // reads function_name or code_offset, so strip them for size + dedup.
+        brass::FunctionStackMap stripped = fnMap;
+        stripped.function_name.clear();
+        stripped.code_offset = 0;
+        stripped.code_size = 0;
         brass::ModuleStackMap one;
-        one.add_function(fnMap);
+        one.add_function(std::move(stripped));
         encodedStackMaps[idx] = brass::encode_stack_maps(one);
     };
     if (smCount >= 64) {
@@ -490,15 +496,21 @@ void emitPcTablesAndCodeRanges(
     } else {
         for (size_t i = 0; i < smCount; ++i) encodeStackMapFor(i);
     }
+    std::unordered_map<std::string, std::string> dedupStackMaps;
     for (size_t idx = 0; idx < smCount; ++idx) {
         if (encodedStackMaps[idx].empty()) continue;
         const auto& fnMap = stackMapFns[idx];
         const auto& bytes = encodedStackMaps[idx];
-        roSec.align_to(8);
+        std::string key(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        if (auto it = dedupStackMaps.find(key); it != dedupStackMaps.end()) {
+            fnToStackMap[fnMap.function_name] = {it->second, bytes.size()};
+            continue;
+        }
         const size_t mapOff = roSec.data.size();
         roSec.emit_bytes(bytes);
         std::string mapSym = moduleSymbolName(entrySymbol, "__bronze_stack_map_" + fnMap.function_name);
         defineSymbol(obj, mapSym, roIdx, mapOff, bytes.size(), SymbolBinding::Local);
+        dedupStackMaps.emplace(std::move(key), mapSym);
         fnToStackMap[fnMap.function_name] = {std::move(mapSym), bytes.size()};
     }
     timer.mark("stack maps");
