@@ -403,6 +403,7 @@ uint64_t subtleGenerateKey(uint64_t, uint64_t thisBits, uint32_t argc, const uin
             if (!lv.get().isUndefined()) {
                 const double d = rtToNumber(lv.get());
                 if (!std::isfinite(d) || d <= 0.0 || std::floor(d) != d ||
+                    d > static_cast<double>(kMaxSubtleBitLength) ||
                     static_cast<size_t>(d) % 8 != 0) {
                     return rejectDom("Invalid HMAC key length", "OperationError");
                 }

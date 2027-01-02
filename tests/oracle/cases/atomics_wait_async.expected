@@ -6,4 +6,6 @@ notify index 0: 1
 big not-equal: false not-equal
 big timeout: false timed-out
 non-shared notify: 0
+coerce wait: false timed-out
+coerce notify: 0
 resolved: ok

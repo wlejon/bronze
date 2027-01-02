@@ -706,9 +706,9 @@ void buildWebClass(const char* name, bronze_fn_code ctorCode, uint32_t ctorLengt
                " shares its code with an interned native (identical bodies folded)")
                   .c_str());
     }
+    Rooted<Value> parent{parentProto.isObject() ? parentProto : rtObjectPrototype()};
     Rooted<Value> ctor{
         rtNativeFunction(ctorCode, arity == kArityIsLength ? ctorLength : arity, name, ctorLength)};
-    Rooted<Value> parent{parentProto.isObject() ? parentProto : rtObjectPrototype()};
     ObjectHeader* protoObj =
         ObjectHeader::create(rtHeap(), rtArena(), rtNewRootShape(parent.get()));
     protoObj->header.flags = HeapKind::Plain;

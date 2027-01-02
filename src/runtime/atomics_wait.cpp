@@ -246,13 +246,14 @@ bool validateWaitable(const char* method, Rooted<Value>& view, Value indexVal, V
     if (!typed_array_internal::requireTypedArray(view.get(), method, "Atomics.")) return false;
     const uint32_t length = ta->length;  // before the index is converted
     Rooted<Value> indexRoot{indexVal};
+    Rooted<Value> expRoot{expectedVal};
+    Rooted<Value> timeoutRoot{timeoutVal};
     if (!typed_array_internal::toIndex(indexRoot.get(), "index", 1, out.index)) return false;
     if (out.index >= length) {
         rtThrowRangeError("Invalid atomic access index");
         return false;
     }
     if (withValueAndTimeout) {
-        Rooted<Value> expRoot{expectedVal};
         if (out.isBigInt) {
             uint64_t raw = 0;
             if (!rtBigIntToRawBits64(expRoot.get(), raw)) return false;
@@ -260,7 +261,7 @@ bool validateWaitable(const char* method, Rooted<Value>& view, Value indexVal, V
         } else {
             out.expected = static_cast<int64_t>(toInt32(expRoot.get()));
         }
-        if (!parseTimeout(timeoutVal, out.hasDeadline, out.timeoutMs)) return false;
+        if (!parseTimeout(timeoutRoot.get(), out.hasDeadline, out.timeoutMs)) return false;
     }
     return true;
 }
@@ -507,14 +508,15 @@ uint32_t rtAtomicsWaitAddress(const void* addr, uint32_t width, int64_t expected
 
 Value rtAtomicsNotify(Value viewVal, Value indexVal, Value countVal) {
     Rooted<Value> view{viewVal};
+    Rooted<Value> countRoot{countVal};
     WaitTarget target;
     if (!validateWaitable("notify", view, indexVal, Value::fromUndefined(), Value::fromUndefined(),
                           /*requireShared=*/false, /*withValueAndTimeout=*/false, target)) {
         return Value::fromUndefined();
     }
     uint32_t count = std::numeric_limits<uint32_t>::max();
-    if (!countVal.isUndefined()) {
-        const double c = typed_array_internal::toInteger(rtToNumber(countVal));
+    if (!countRoot.get().isUndefined()) {
+        const double c = typed_array_internal::toInteger(rtToNumber(countRoot.get()));
         if (c <= 0.0) count = 0;
         else if (!std::isfinite(c) || c >= static_cast<double>(std::numeric_limits<uint32_t>::max())) {
             count = std::numeric_limits<uint32_t>::max();

@@ -81,4 +81,10 @@
         iterErr = e.name;
     }
     console.log("kdf-errs:", extErr, iterErr);
+    // 6. Upper-bound checks on bit lengths (must reject cleanly, never UB/abort)
+    const catchName = async (fn) => { try { await fn(); return "ok"; } catch (e) { return e.name; } };
+    const genBig = await catchName(() => crypto.subtle.generateKey({ name: "HMAC", hash: "SHA-256", length: 1e30 }, true, ["sign"]));
+    const bitsBig = await catchName(() => crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt, info }, hkdfKey, 8e12));
+    const keyBig = await catchName(() => crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt, info }, hkdfKey, { name: "HMAC", hash: "SHA-256", length: 1e30 }, false, ["sign"]));
+    console.log("len-errs:", genBig, bitsBig, keyBig);
 })();

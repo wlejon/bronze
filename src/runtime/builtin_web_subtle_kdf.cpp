@@ -112,7 +112,8 @@ uint64_t subtleDeriveBits(uint64_t, uint64_t thisBits, uint32_t argc, const uint
                                    "OperationError");
         }
         const double d = rtToNumber(args[2]);
-        if (!std::isfinite(d) || d < 0.0 || std::floor(d) != d) {
+        if (!std::isfinite(d) || d < 0.0 || std::floor(d) != d ||
+            d > static_cast<double>(kMaxSubtleBitLength)) {
             return subtleRejectDom("deriveBits length must be a non-negative integer",
                                    "OperationError");
         }
@@ -190,6 +191,7 @@ uint64_t subtleDeriveKey(uint64_t, uint64_t thisBits, uint32_t argc, const uint6
             if (!lv.get().isUndefined()) {
                 const double d = rtToNumber(lv.get());
                 if (!std::isfinite(d) || d <= 0.0 || std::floor(d) != d ||
+                    d > static_cast<double>(kMaxSubtleBitLength) ||
                     static_cast<size_t>(d) % 8 != 0) {
                     return subtleRejectDom("Invalid derived HMAC key length", "OperationError");
                 }

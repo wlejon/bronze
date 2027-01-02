@@ -164,6 +164,7 @@ uint64_t decompressFlushFn(uint64_t envBits, uint64_t, uint32_t argc, const uint
 
 Value buildCodecStream(double brand, Value proto, Rooted<Value>& handle,
                        NativeFunctionCode transformCode, NativeFunctionCode flushCode) {
+    Rooted<Value> protoRoot{proto};
     Rooted<Value> tf{Value(bronze_create_object())};
     Rooted<Value> tfn{rtMakeNativeClosure(transformCode, handle, 2)};
     Rooted<Value> ffn{rtMakeNativeClosure(flushCode, handle, 1)};
@@ -178,7 +179,7 @@ Value buildCodecStream(double brand, Value proto, Rooted<Value>& handle,
     Rooted<Value> writable{Value(bronze_elem_get(ts.get().rawBits(), wk.get().rawBits()))};
 
     ObjectHeader* inst = ObjectHeader::createWithInternalSlots(
-        rtHeap(), rtArena(), rtRootShapeForPrototype(proto), CodecSlot::kCount);
+        rtHeap(), rtArena(), rtRootShapeForPrototype(protoRoot.get()), CodecSlot::kCount);
     inst->header.flags = HeapKind::Plain;
     inst->setInternalSlot(CodecSlot::Brand, Value::fromDouble(brand));
     inst->setInternalSlot(CodecSlot::Readable, readable.get());

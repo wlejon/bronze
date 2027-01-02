@@ -114,6 +114,7 @@ inline constexpr double kBrandAbortSignal = 9007199254740905.0;
 inline constexpr double kBrandMessageEvent = 9007199254740950.0;
 inline constexpr double kBrandMessagePort = 9007199254740951.0;
 inline constexpr double kBrandBroadcastChannel = 9007199254740953.0;
+inline constexpr size_t kMaxSubtleBitLength = 64ULL * 1024ULL * 1024ULL * 8ULL;
 
 WebBuiltins& webBuiltins();
 

@@ -27,3 +27,18 @@ console.log("big timeout:", bigTimeout.async, bigTimeout.value);
 
 // Non-shared buffer notify returns 0 without throwing.
 console.log("non-shared notify:", Atomics.notify(new Int32Array(new ArrayBuffer(8)), 0, 1));
+
+// Coercing index/expected/timeout/count across allocations (GC rooting safety).
+const churn = () => { const tmp = []; for (let k = 0; k < 2000; k++) tmp.push({ k, s: "x" + k }); };
+const coerceWait = Atomics.waitAsync(
+    i32,
+    { valueOf() { churn(); return 2; } },
+    { valueOf() { churn(); return 0; } },
+    { valueOf() { churn(); return 0; } }
+);
+console.log("coerce wait:", coerceWait.async, coerceWait.value);
+console.log("coerce notify:", Atomics.notify(
+    i32,
+    { valueOf() { churn(); return 2; } },
+    { valueOf() { churn(); return 1; } }
+));
