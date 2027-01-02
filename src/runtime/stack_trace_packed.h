@@ -39,14 +39,35 @@ struct PackedBcr1Table {
     const bronze_code_range* rangeAt(uint32_t idx);
 };
 
+struct V2FnSlice {
+    uint32_t count = 0;
+    uint32_t entryStart = 0;
+    uint32_t offDeltaPc = 0;
+    uint32_t offDeltaLine = 0;
+    uint32_t offCol = 0;
+    uint32_t offFile = 0;
+    uint32_t offFrame = 0;
+};
+
 struct InflatedPcChunk {
+    uint32_t version = 1u;
+    uint8_t pcShift = 0;
     uint32_t fnCount = 0;
+    uint32_t totalEntries = 0;
+    uint32_t offDeltaPc = 0;
+    uint32_t offFlags = 0;
+    uint32_t offDeltaLine = 0;
+    uint32_t offCol = 0;
+    uint32_t offFile = 0;
+    uint32_t offFrame = 0;
     std::vector<uint8_t> data;
+    std::vector<V2FnSlice> v2Slices;
 };
 
 struct PcChunkCache {
     static constexpr uint32_t kMagic = 0x5A544350u;  // "PCTZ"
     static constexpr uint32_t kVersion = 1u;
+    static constexpr uint32_t kVersionV2 = 2u;
     static constexpr size_t kHeaderSize = 24u;
     std::mutex mu;
     std::unordered_map<const uint8_t*, std::shared_ptr<const InflatedPcChunk>> cache;
@@ -55,6 +76,9 @@ struct PcChunkCache {
     std::shared_ptr<const InflatedPcChunk> get(const uint8_t* chunk);
     void evict(const std::vector<const uint8_t*>& ptrs);
 };
+
+bool lookupPcChunkV2(const InflatedPcChunk& chunk, uint32_t fnIdx,
+                     uint32_t pcOffset, bronze_pc_entry& out) noexcept;
 
 PcChunkCache& pcChunks();
 

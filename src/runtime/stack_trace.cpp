@@ -410,14 +410,19 @@ bool find_code_site(const void* pc, CodeSite& out) {
         if (pcChunked) {
             chunkHolder = pcChunks().get(cr->pc_table);
             if (chunkHolder && cr->pc_count < chunkHolder->fnCount) {
-                const uint8_t* dir = chunkHolder->data.data() + static_cast<size_t>(cr->pc_count) * 8u;
-                const uint32_t byteOff = PcChunkCache::readU32Le(dir);
-                const uint32_t entryCount = PcChunkCache::readU32Le(dir + 4);
-                const uint64_t dirEnd = static_cast<uint64_t>(chunkHolder->fnCount) * 8u;
-                if (byteOff >= dirEnd && byteOff < chunkHolder->data.size() && entryCount > 0) {
-                    const uint8_t* chunkEnd = chunkHolder->data.data() + chunkHolder->data.size();
-                    hasEntry = pctable::lookup(chunkHolder->data.data() + byteOff, entryCount,
-                                               static_cast<uint32_t>(pc_off), at, chunkEnd);
+                if (chunkHolder->version == PcChunkCache::kVersionV2) {
+                    hasEntry = lookupPcChunkV2(*chunkHolder, cr->pc_count,
+                                               static_cast<uint32_t>(pc_off), at);
+                } else {
+                    const uint8_t* dir = chunkHolder->data.data() + static_cast<size_t>(cr->pc_count) * 8u;
+                    const uint32_t byteOff = PcChunkCache::readU32Le(dir);
+                    const uint32_t entryCount = PcChunkCache::readU32Le(dir + 4);
+                    const uint64_t dirEnd = static_cast<uint64_t>(chunkHolder->fnCount) * 8u;
+                    if (byteOff >= dirEnd && byteOff < chunkHolder->data.size() && entryCount > 0) {
+                        const uint8_t* chunkEnd = chunkHolder->data.data() + chunkHolder->data.size();
+                        hasEntry = pctable::lookup(chunkHolder->data.data() + byteOff, entryCount,
+                                                   static_cast<uint32_t>(pc_off), at, chunkEnd);
+                    }
                 }
             }
         } else if (cr->pc_count > 0) {

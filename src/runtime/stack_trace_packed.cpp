@@ -207,6 +207,141 @@ uint32_t PcChunkCache::readU32Le(const uint8_t* p) noexcept {
            (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
 }
 
+namespace {
+
+bool readVarBounded(const uint8_t* data, size_t& pos, size_t end, uint64_t& out) noexcept {
+    uint64_t v = 0;
+    for (int shift = 0;; shift += 7) {
+        if (pos >= end) return false;
+        const uint8_t b = data[pos++];
+        if (shift == 63 && (b & 0xFEu) != 0) return false;
+        v |= static_cast<uint64_t>(b & 0x7Fu) << shift;
+        if ((b & 0x80u) == 0) {
+            out = v;
+            return true;
+        }
+    }
+}
+
+bool indexPcChunkV2(InflatedPcChunk& ch) {
+    const uint32_t rawSize = static_cast<uint32_t>(ch.data.size());
+    if (ch.pcShift > 3 || rawSize < 32u) return false;
+    const uint8_t* d = ch.data.data();
+    const uint32_t totalEntries = PcChunkCache::readU32Le(d + 0);
+    const uint32_t offFnCounts = PcChunkCache::readU32Le(d + 4);
+    const uint32_t offDeltaPc = PcChunkCache::readU32Le(d + 8);
+    const uint32_t offFlags = PcChunkCache::readU32Le(d + 12);
+    const uint32_t offDeltaLine = PcChunkCache::readU32Le(d + 16);
+    const uint32_t offCol = PcChunkCache::readU32Le(d + 20);
+    const uint32_t offFile = PcChunkCache::readU32Le(d + 24);
+    const uint32_t offFrame = PcChunkCache::readU32Le(d + 28);
+    if (totalEntries < ch.fnCount || offFnCounts != 32u ||
+        !(offFnCounts <= offDeltaPc && offDeltaPc <= offFlags && offFlags <= offDeltaLine &&
+          offDeltaLine <= offCol && offCol <= offFile && offFile <= offFrame && offFrame <= rawSize) ||
+        static_cast<uint64_t>(offDeltaLine - offFlags) != static_cast<uint64_t>(totalEntries)) {
+        return false;
+    }
+    ch.totalEntries = totalEntries;
+    ch.offDeltaPc = offDeltaPc;
+    ch.offFlags = offFlags;
+    ch.offDeltaLine = offDeltaLine;
+    ch.offCol = offCol;
+    ch.offFile = offFile;
+    ch.offFrame = offFrame;
+    ch.v2Slices.reserve(ch.fnCount);
+
+    size_t pFn = offFnCounts;
+    size_t pDpc = offDeltaPc;
+    size_t pDl = offDeltaLine;
+    size_t pCol = offCol;
+    size_t pFile = offFile;
+    size_t pFrame = offFrame;
+    uint32_t entryCursor = 0;
+    const uint64_t maxDpc = static_cast<uint64_t>(UINT32_MAX >> ch.pcShift);
+
+    for (uint32_t f = 0; f < ch.fnCount; ++f) {
+        uint64_t cnt64 = 0;
+        if (!readVarBounded(d, pFn, offDeltaPc, cnt64)) return false;
+        if (cnt64 == 0 || cnt64 > static_cast<uint64_t>(totalEntries - entryCursor)) return false;
+        const uint32_t cnt = static_cast<uint32_t>(cnt64);
+        ch.v2Slices.push_back(V2FnSlice{
+            cnt,
+            entryCursor,
+            static_cast<uint32_t>(pDpc),
+            static_cast<uint32_t>(pDl),
+            static_cast<uint32_t>(pCol),
+            static_cast<uint32_t>(pFile),
+            static_cast<uint32_t>(pFrame),
+        });
+        uint32_t pcAccum = 0;
+        for (uint32_t e = 0; e < cnt; ++e) {
+            uint64_t dpc = 0, tmp = 0;
+            if (!readVarBounded(d, pDpc, offFlags, dpc) || dpc > maxDpc) return false;
+            const uint32_t dpcShifted = static_cast<uint32_t>(dpc << ch.pcShift);
+            if (dpcShifted > UINT32_MAX - pcAccum) return false;
+            pcAccum += dpcShifted;
+            const uint8_t fl = d[offFlags + entryCursor + e];
+            if ((fl & 0xF0u) != 0) return false;
+            if ((fl & 0x08u) && !readVarBounded(d, pDl, offCol, tmp)) return false;
+            if ((fl & 0x04u) && !readVarBounded(d, pCol, offFile, tmp)) return false;
+            if ((fl & 0x01u) && !readVarBounded(d, pFile, offFrame, tmp)) return false;
+            if ((fl & 0x02u) && !readVarBounded(d, pFrame, rawSize, tmp)) return false;
+        }
+        entryCursor += cnt;
+    }
+    return entryCursor == totalEntries && pFn == offDeltaPc && pDpc == offFlags &&
+           pDl == offCol && pCol == offFile && pFile == offFrame && pFrame == rawSize;
+}
+
+}  // namespace
+
+bool lookupPcChunkV2(const InflatedPcChunk& chunk, uint32_t fnIdx,
+                     uint32_t pcOffset, bronze_pc_entry& out) noexcept {
+    if (chunk.version != PcChunkCache::kVersionV2 || chunk.pcShift > 3 || fnIdx >= chunk.v2Slices.size()) {
+        return false;
+    }
+    const V2FnSlice& s = chunk.v2Slices[fnIdx];
+    const uint8_t* d = chunk.data.data();
+    size_t pDpc = s.offDeltaPc;
+    size_t pDl = s.offDeltaLine;
+    size_t pCol = s.offCol;
+    size_t pFile = s.offFile;
+    size_t pFrame = s.offFrame;
+    const uint64_t maxDpc = static_cast<uint64_t>(UINT32_MAX >> chunk.pcShift);
+    bronze_pc_entry cur{};
+    bool found = false;
+    for (uint32_t i = 0; i < s.count; ++i) {
+        uint64_t dpc = 0, zl = 0, col = 0, file = 0, frame = 0;
+        if (!readVarBounded(d, pDpc, chunk.offFlags, dpc) || dpc > maxDpc) break;
+        const uint32_t dpcShifted = static_cast<uint32_t>(dpc << chunk.pcShift);
+        if (dpcShifted > UINT32_MAX - cur.pc_offset) break;
+        const uint32_t nextPc = cur.pc_offset + dpcShifted;
+        if (nextPc > pcOffset) break;
+        cur.pc_offset = nextPc;
+        const uint8_t fl = d[chunk.offFlags + s.entryStart + i];
+        if ((fl & 0x08u)) {
+            if (!readVarBounded(d, pDl, chunk.offCol, zl)) break;
+            const uint64_t delta = (zl >> 1) ^ (0ull - (zl & 1ull));
+            cur.line = static_cast<uint32_t>(static_cast<uint64_t>(cur.line) + delta);
+        }
+        if ((fl & 0x04u)) {
+            if (!readVarBounded(d, pCol, chunk.offFile, col)) break;
+            cur.col = static_cast<uint32_t>(col);
+        }
+        if ((fl & 0x01u)) {
+            if (!readVarBounded(d, pFile, chunk.offFrame, file)) break;
+            cur.file = static_cast<uint32_t>(file);
+        }
+        if ((fl & 0x02u)) {
+            if (!readVarBounded(d, pFrame, chunk.data.size(), frame)) break;
+            cur.inline_frame = static_cast<uint32_t>(frame);
+        }
+        out = cur;
+        found = true;
+    }
+    return found;
+}
+
 std::shared_ptr<const InflatedPcChunk> PcChunkCache::get(const uint8_t* chunk) {
     if (!chunk) return nullptr;
     {
@@ -216,15 +351,20 @@ std::shared_ptr<const InflatedPcChunk> PcChunkCache::get(const uint8_t* chunk) {
     const uint32_t magic = readU32Le(chunk);
     const uint32_t version = readU32Le(chunk + 4);
     const uint8_t codec = chunk[8];
+    const uint8_t pcShift = chunk[9];
     const uint32_t fnCount = readU32Le(chunk + 12);
     const uint32_t rawSize = readU32Le(chunk + 16);
     const uint32_t compSize = readU32Le(chunk + 20);
-    if (magic != kMagic || version != kVersion || fnCount == 0 ||
-        rawSize == 0 || rawSize > support::deflate::kMaxInflateSourceBytes ||
-        static_cast<uint64_t>(fnCount) * 8u > rawSize) {
+    if (magic != kMagic || (version != kVersion && version != kVersionV2) || fnCount == 0 ||
+        rawSize == 0 || rawSize > support::deflate::kMaxInflateSourceBytes) {
         return nullptr;
     }
+    if (version == kVersion && static_cast<uint64_t>(fnCount) * 8u > rawSize) return nullptr;
+    if (version == kVersionV2 && (pcShift > 3 || rawSize < 32u)) return nullptr;
+
     auto fresh = std::make_shared<InflatedPcChunk>();
+    fresh->version = version;
+    fresh->pcShift = version == kVersionV2 ? pcShift : 0;
     fresh->fnCount = fnCount;
     const uint8_t* payload = chunk + kHeaderSize;
     if (codec == 0) {
@@ -243,6 +383,7 @@ std::shared_ptr<const InflatedPcChunk> PcChunkCache::get(const uint8_t* chunk) {
     } else {
         return nullptr;
     }
+    if (version == kVersionV2 && !indexPcChunkV2(*fresh)) return nullptr;
     std::lock_guard<std::mutex> lock(mu);
     return cache.emplace(chunk, std::move(fresh)).first->second;
 }

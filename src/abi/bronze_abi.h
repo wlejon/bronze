@@ -361,8 +361,8 @@ typedef struct bronze_code_range {
      * the file and the inline frame where the head says they changed
      * (src/runtime/pc_table.h reads and writes them).
      * When BRONZE_CODE_RANGE_PC_CHUNKED is set in `flags`, `pc_table` points
-     * to a 4-byte-aligned PCTZ v1 chunk blob and `pc_count` holds the 0-based
-     * function index in that chunk's directory. */
+     * to a 4-byte-aligned PCTZ v1/v2 chunk blob and `pc_count` holds the 0-based
+     * function index in that chunk. */
     const uint8_t* pc_table;
     const char* const* files;
     uint32_t file_count;

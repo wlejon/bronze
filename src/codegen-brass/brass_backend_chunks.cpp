@@ -1,6 +1,7 @@
 #include "codegen-brass/brass_backend_chunks.h"
 
 #include "codegen-brass/brass_backend_sections.h"
+#include "runtime/pc_table.h"
 #include "support/deflate.h"
 #include "support/parallel.h"
 
@@ -25,7 +26,7 @@ using brass::object::SymbolBinding;
 using brass::object::SymbolType;
 
 constexpr uint32_t kPcTableChunkMagic = 0x5A544350u;  // "PCTZ"
-constexpr uint32_t kPcTableChunkVersion = 1u;
+constexpr uint32_t kPcTableChunkVersion = 2u;
 constexpr size_t kChunkTargetBytes = 256u * 1024u;
 
 void emitU32Le(Section& sec, uint32_t v) { sec.emit32(v); }
@@ -39,6 +40,7 @@ void writeU32Le(uint8_t* dst, uint32_t v) {
 
 struct CompressedChunk {
     uint8_t codec = 0;
+    uint8_t pcShift = 0;
     uint32_t fnCount = 0;
     uint32_t rawSize = 0;
     uint32_t compSize = 0;
@@ -149,21 +151,99 @@ ChunkTable emitChunkedPcTables(
     std::vector<uint8_t> ok(chunks.size(), 0);
     auto buildChunk = [&](size_t ci) {
         const auto& members = chunks[ci];
-        const size_t dirBytes = members.size() * 8;
-        size_t total = dirBytes;
-        for (size_t idx : members) total += items[idx].encoded.size();
-        if (total > std::numeric_limits<uint32_t>::max()) return;
-        std::vector<uint8_t> raw(total);
-        size_t dataOff = dirBytes;
+        std::vector<uint8_t> sFnCounts;
+        std::vector<uint8_t> sDeltaPc;
+        std::vector<uint8_t> sFlags;
+        std::vector<uint8_t> sDeltaLine;
+        std::vector<uint8_t> sCol;
+        std::vector<uint8_t> sFile;
+        std::vector<uint8_t> sFrame;
+        std::vector<std::vector<bronze_pc_entry>> decoded(members.size());
+        uint32_t orPcOffsets = 0;
+        uint64_t totalEntries64 = 0;
         for (size_t m = 0; m < members.size(); ++m) {
             const auto& item = items[members[m]];
-            writeU32Le(raw.data() + m * 8, static_cast<uint32_t>(dataOff));
-            writeU32Le(raw.data() + m * 8 + 4, item.entryCount);
-            if (!item.encoded.empty()) {
-                std::copy(item.encoded.begin(), item.encoded.end(), raw.begin() + static_cast<std::ptrdiff_t>(dataOff));
-                dataOff += item.encoded.size();
+            if (item.entryCount == 0 || item.encoded.empty()) return;
+            pctable::Reader r(item.encoded.data(), item.entryCount,
+                              item.encoded.data() + item.encoded.size());
+            auto& vec = decoded[m];
+            vec.reserve(item.entryCount);
+            bronze_pc_entry cur{};
+            for (uint32_t e = 0; e < item.entryCount; ++e) {
+                if (!r.next(cur)) return;
+                if (!vec.empty() && cur.pc_offset < vec.back().pc_offset) return;
+                orPcOffsets |= cur.pc_offset;
+                vec.push_back(cur);
+            }
+            totalEntries64 += item.entryCount;
+            if (totalEntries64 > std::numeric_limits<uint32_t>::max()) return;
+        }
+        uint8_t pcShift = 0;
+        while (pcShift < 3 && ((orPcOffsets >> pcShift) & 1u) == 0u) ++pcShift;
+
+        const size_t totalEntries = static_cast<size_t>(totalEntries64);
+        sFnCounts.reserve(members.size() * 2);
+        sDeltaPc.reserve(totalEntries);
+        sFlags.reserve(totalEntries);
+        sDeltaLine.reserve(totalEntries);
+        sCol.reserve(totalEntries);
+        for (const auto& vec : decoded) {
+            pctable::putVar(sFnCounts, vec.size());
+            bronze_pc_entry prev{};
+            for (const bronze_pc_entry& e : vec) {
+                const bool fileChanged = e.file != prev.file;
+                const bool frameChanged = e.inline_frame != prev.inline_frame;
+                const bool colChanged = e.col != prev.col;
+                const bool lineChanged = e.line != prev.line;
+                const uint8_t fl = (fileChanged ? 0x01u : 0u) |
+                                   (frameChanged ? 0x02u : 0u) |
+                                   (colChanged ? 0x04u : 0u) |
+                                   (lineChanged ? 0x08u : 0u);
+                pctable::putVar(sDeltaPc, static_cast<uint64_t>(e.pc_offset - prev.pc_offset) >> pcShift);
+                sFlags.push_back(fl);
+                if (lineChanged) {
+                    const int64_t dl = static_cast<int64_t>(e.line) - static_cast<int64_t>(prev.line);
+                    pctable::putVar(sDeltaLine, (static_cast<uint64_t>(dl) << 1) ^ static_cast<uint64_t>(dl >> 63));
+                }
+                if (colChanged) pctable::putVar(sCol, e.col);
+                if (fileChanged) pctable::putVar(sFile, e.file);
+                if (frameChanged) pctable::putVar(sFrame, e.inline_frame);
+                prev = e;
             }
         }
+
+        const uint64_t offFnCounts = 32u;
+        const uint64_t offDeltaPc = offFnCounts + sFnCounts.size();
+        const uint64_t offFlags = offDeltaPc + sDeltaPc.size();
+        const uint64_t offDeltaLine = offFlags + sFlags.size();
+        const uint64_t offCol = offDeltaLine + sDeltaLine.size();
+        const uint64_t offFile = offCol + sCol.size();
+        const uint64_t offFrame = offFile + sFile.size();
+        const uint64_t total = offFrame + sFrame.size();
+        if (total > std::numeric_limits<uint32_t>::max()) return;
+
+        std::vector<uint8_t> raw(static_cast<size_t>(total));
+        writeU32Le(raw.data() + 0, static_cast<uint32_t>(totalEntries64));
+        writeU32Le(raw.data() + 4, static_cast<uint32_t>(offFnCounts));
+        writeU32Le(raw.data() + 8, static_cast<uint32_t>(offDeltaPc));
+        writeU32Le(raw.data() + 12, static_cast<uint32_t>(offFlags));
+        writeU32Le(raw.data() + 16, static_cast<uint32_t>(offDeltaLine));
+        writeU32Le(raw.data() + 20, static_cast<uint32_t>(offCol));
+        writeU32Le(raw.data() + 24, static_cast<uint32_t>(offFile));
+        writeU32Le(raw.data() + 28, static_cast<uint32_t>(offFrame));
+        auto copyStream = [&](uint64_t off, const std::vector<uint8_t>& s) {
+            if (!s.empty()) {
+                std::copy(s.begin(), s.end(), raw.begin() + static_cast<std::ptrdiff_t>(off));
+            }
+        };
+        copyStream(offFnCounts, sFnCounts);
+        copyStream(offDeltaPc, sDeltaPc);
+        copyStream(offFlags, sFlags);
+        copyStream(offDeltaLine, sDeltaLine);
+        copyStream(offCol, sCol);
+        copyStream(offFile, sFile);
+        copyStream(offFrame, sFrame);
+        built[ci].pcShift = pcShift;
         ok[ci] = finishChunk(std::move(raw), static_cast<uint32_t>(members.size()), built[ci]) ? 1 : 0;
     };
     if (chunks.size() >= 4) {
@@ -182,7 +262,7 @@ ChunkTable emitChunkedPcTables(
         emitU32Le(roSec, kPcTableChunkMagic);
         emitU32Le(roSec, kPcTableChunkVersion);
         roSec.emit8(built[ci].codec);
-        roSec.emit8(0);
+        roSec.emit8(built[ci].pcShift);
         roSec.emit8(0);
         roSec.emit8(0);
         emitU32Le(roSec, built[ci].fnCount);
