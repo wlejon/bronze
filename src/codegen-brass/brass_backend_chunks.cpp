@@ -7,9 +7,11 @@
 #include <brass/gc/code_stack_maps.hpp>
 #include <brass/gc/stack_map.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -24,7 +26,7 @@ using brass::object::SymbolType;
 
 constexpr uint32_t kPcTableChunkMagic = 0x5A544350u;  // "PCTZ"
 constexpr uint32_t kPcTableChunkVersion = 1u;
-constexpr size_t kChunkTargetBytes = 64u * 1024u;
+constexpr size_t kChunkTargetBytes = 256u * 1024u;
 
 void emitU32Le(Section& sec, uint32_t v) { sec.emit32(v); }
 
@@ -73,6 +75,27 @@ bool hasLiveStackMap(const brass::FunctionStackMap& fnMap) {
     return false;
 }
 
+// Canonicalize root order per record so identical live sets dedup and delta-
+// encode cleanly regardless of emitter insertion order.
+void canonicalizeStackMapRoots(brass::FunctionStackMap& fnMap) {
+    for (auto& rec : fnMap.records) {
+        if (rec.roots.size() < 2) continue;
+        std::sort(rec.roots.begin(), rec.roots.end(),
+                  [](const brass::StackMapRootLocation& a, const brass::StackMapRootLocation& b) {
+                      return std::make_tuple(static_cast<uint8_t>(a.kind),
+                                             static_cast<uint8_t>(a.value),
+                                             static_cast<uint8_t>(a.reg.reg_class),
+                                             a.reg.code,
+                                             a.offset_from_rbp) <
+                             std::make_tuple(static_cast<uint8_t>(b.kind),
+                                             static_cast<uint8_t>(b.value),
+                                             static_cast<uint8_t>(b.reg.reg_class),
+                                             b.reg.code,
+                                             b.offset_from_rbp);
+                  });
+    }
+}
+
 }  // namespace
 
 ChunkTable emitChunkedPcTables(
@@ -102,7 +125,7 @@ ChunkTable emitChunkedPcTables(
     }
     if (uniqueItems.empty()) return out;
 
-    // Pack unique entries into ~64 KB uncompressed chunks.
+    // Pack unique entries into ~256 KB uncompressed chunks.
     std::vector<std::vector<size_t>> chunks;
     std::vector<std::pair<uint32_t, uint32_t>> uniqueLoc(uniqueItems.size());
     size_t curBytes = 0;
@@ -202,6 +225,7 @@ ChunkTable emitChunkedStackMaps(
         stripped.function_name.clear();
         stripped.code_offset = 0;
         stripped.code_size = 0;
+        canonicalizeStackMapRoots(stripped);
         brass::ModuleStackMap one;
         one.functions().push_back(std::move(stripped));
         encodedSingle[idx] = brass::encode_stack_maps(one);
@@ -234,7 +258,7 @@ ChunkTable emitChunkedStackMaps(
     dedup.clear();
     if (uniqueIdx.empty()) return out;
 
-    // Pack unique stripped maps into ~64 KB chunks.
+    // Pack unique stripped maps into ~256 KB chunks.
     std::vector<std::vector<size_t>> chunks;
     std::vector<std::pair<uint32_t, uint32_t>> uniqueLoc(uniqueIdx.size());
     size_t curEst = 0;
@@ -261,6 +285,7 @@ ChunkTable emitChunkedStackMaps(
             stripped.function_name.clear();
             stripped.code_offset = 0;
             stripped.code_size = 0;
+            canonicalizeStackMapRoots(stripped);
             chunkMod.functions().push_back(std::move(stripped));
         }
         std::vector<uint8_t> raw = brass::encode_stack_maps(chunkMod);

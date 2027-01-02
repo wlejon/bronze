@@ -342,11 +342,18 @@ void emitPcTablesAndCodeRanges(
         for (const auto& le : entries) {
             brass::DebugLoc loc = le.loc;
             const uint32_t frame = frames.frameOf(loc);
-            pcs.push_back({static_cast<uint32_t>(le.code_offset), loc.line, loc.column, fileIndex(loc.file_id),
-                           frame});
+            const uint32_t fidx = fileIndex(loc.file_id);
+            if (!pcs.empty()) {
+                const auto& prev = pcs.back();
+                if (prev.file == fidx && prev.line == loc.line &&
+                    prev.col == loc.column && prev.inline_frame == frame) {
+                    continue;
+                }
+            }
+            pcs.push_back({static_cast<uint32_t>(le.code_offset), loc.line, loc.column, fidx, frame});
         }
         pcResults[idx].hasTable = true;
-        pcResults[idx].entryCount = static_cast<uint32_t>(entries.size());
+        pcResults[idx].entryCount = static_cast<uint32_t>(pcs.size());
         pcResults[idx].encoded = pctable::encode(std::move(pcs));
         pcResults[idx].frames = frames.frames();
     };
