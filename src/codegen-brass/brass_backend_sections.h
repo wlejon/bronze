@@ -65,9 +65,6 @@ struct SectionInputs {
     // metadata are materialized lazily in TieredProgramImage.
     bool emitDescriptors = true;
     bool emitSourceEntries = true;
-    // Optional per-sourceFile deflate blobs (4-byte LE rawLen + raw deflate).
-    // Empty entries fall back to emitting raw `module.sourceTexts[file]`.
-    const std::vector<std::vector<uint8_t>>* compressedSources = nullptr;
 };
 
 // Appends the bronze-owned sections to `obj`, in place:

@@ -794,7 +794,7 @@ void emitBronzeSections(ObjectFile& obj, const brass::Target& target, const Sect
                                       ? collectFunctionDescriptors(entrySymbol, in.module, in.uniqueNames)
                                       : PackedDescTable{};
     if (in.emitSourceEntries && in.emitDescriptors) {
-        emitPackedSourceMap(obj, roSec, roIdx, entrySymbol, in.module, in.uniqueNames, in.compressedSources, descs);
+        emitPackedSourceMap(obj, roSec, roIdx, entrySymbol, in.module, in.uniqueNames, descs);
     }
     timer.mark("descriptors");
 

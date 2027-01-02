@@ -307,27 +307,35 @@ void emitDeflatedDeoptSites(ObjectFile& obj, Section& roSec, int32_t roIdx,
 bool emitPackedSourceMap(ObjectFile& obj, Section& roSec, int32_t roIdx,
                          const std::string& entrySymbol, const il::Module& module,
                          const std::vector<std::string>& uniqueNames,
-                         const std::vector<std::vector<uint8_t>>* compressedSources,
                          const PackedDescTable& descs) {
+    constexpr uint32_t kSourceMapBsm2Magic = 0x324D5342u;  // "BSM2" LE
+    constexpr size_t kSourceChunkTargetBytes = 256u * 1024u;
     struct Entry {
         uint32_t activeFileIdx;
         uint32_t descIdx;
         uint32_t begin;
         uint32_t len;
     };
-    struct ActiveText {
-        std::string sym;
-        uint32_t textLen;
+    struct ActiveFile {
+        uint32_t chunkIdx;
+        uint32_t offset;
+        uint32_t len;
     };
-    std::vector<ActiveText> activeTexts;
+    struct Chunk {
+        std::vector<uint8_t> rawBytes;
+    };
+    std::vector<Chunk> chunks;
+    std::vector<ActiveFile> activeFiles;
     std::vector<Entry> entries;
     for (uint16_t file = 0; file < module.sourceTexts.size(); ++file) {
-        const uint32_t activeIdx = static_cast<uint32_t>(activeTexts.size());
+        const std::string& raw = module.sourceTexts[file];
+        if (raw.empty() || raw.size() > std::numeric_limits<uint32_t>::max()) continue;
+        const uint32_t activeIdx = static_cast<uint32_t>(activeFiles.size());
         size_t before = entries.size();
         for (size_t i = 0; i < module.functions.size(); ++i) {
             const auto& fn = module.functions[i];
             if (fn.blocks.empty() || fn.sourceFile != file || fn.sourceEnd <= fn.sourceBegin ||
-                uniqueNames[i] == "main" || fn.isCoroutineBody()) {
+                fn.sourceEnd > raw.size() || uniqueNames[i] == "main" || fn.isCoroutineBody()) {
                 continue;
             }
             auto it = descs.uniqueNameToDescIdx.find(uniqueNames[i]);
@@ -335,53 +343,74 @@ bool emitPackedSourceMap(ObjectFile& obj, Section& roSec, int32_t roIdx,
             entries.push_back({activeIdx, it->second, fn.sourceBegin, fn.sourceEnd - fn.sourceBegin});
         }
         if (entries.size() == before) continue;
-        std::string textSym = moduleSymbolName(entrySymbol, "__bronze_source_text_" + std::to_string(file));
-        uint32_t textLen = 0;
-        if (compressedSources && file < compressedSources->size() && !(*compressedSources)[file].empty()) {
-            const auto& blob = (*compressedSources)[file];
-            roSec.align_to(1);
-            const size_t off = roSec.data.size();
-            roSec.emit_bytes(blob);
-            defineSym(obj, textSym, roIdx, off, blob.size(), SymbolBinding::Local);
-            textLen = static_cast<uint32_t>(blob.size()) | support::deflate::kCompressedSourceFlag;
-        } else {
-            const std::string& raw = module.sourceTexts[file];
-            roSec.align_to(1);
-            const size_t off = roSec.data.size();
-            roSec.emit_bytes(reinterpret_cast<const uint8_t*>(raw.data()), raw.size());
-            roSec.emit8(0);
-            defineSym(obj, textSym, roIdx, off, raw.size() + 1, SymbolBinding::Local);
-            textLen = static_cast<uint32_t>(raw.size());
+        if (chunks.empty() ||
+            (!chunks.back().rawBytes.empty() &&
+             (raw.size() > std::numeric_limits<uint32_t>::max() - chunks.back().rawBytes.size() ||
+              chunks.back().rawBytes.size() + raw.size() > kSourceChunkTargetBytes))) {
+            chunks.emplace_back();
         }
-        activeTexts.push_back({std::move(textSym), textLen});
+        const uint32_t chunkIdx = static_cast<uint32_t>(chunks.size() - 1);
+        auto& dst = chunks.back().rawBytes;
+        const uint32_t fileOff = static_cast<uint32_t>(dst.size());
+        dst.insert(dst.end(), reinterpret_cast<const uint8_t*>(raw.data()),
+                   reinterpret_cast<const uint8_t*>(raw.data()) + raw.size());
+        activeFiles.push_back({chunkIdx, fileOff, static_cast<uint32_t>(raw.size())});
     }
     if (entries.empty()) return false;
 
-    roSec.align_to(8);
+    roSec.align_to(1);
     const size_t textsOff = roSec.data.size();
-    for (const auto& t : activeTexts) {
-        emitPtr(roSec, t.sym);
-        roSec.emit32(t.textLen);
-        roSec.emit32(0);
+    std::vector<uint32_t> chunkCompLen;
+    std::vector<uint32_t> chunkRawLen;
+    chunkCompLen.reserve(chunks.size());
+    chunkRawLen.reserve(chunks.size());
+    for (auto& ch : chunks) {
+        const size_t rawSz = ch.rawBytes.size();
+        if (rawSz >= 64 && rawSz < support::deflate::kCompressedSourceFlag &&
+            rawSz <= support::deflate::kMaxInflateSourceBytes) {
+            MaybeCompressed blob = deflateIfSmaller(std::move(ch.rawBytes));
+            chunkCompLen.push_back(blob.compSize);
+            chunkRawLen.push_back(blob.rawSize);
+            roSec.emit_bytes(blob.bytes);
+        } else {
+            chunkCompLen.push_back(0);
+            chunkRawLen.push_back(static_cast<uint32_t>(rawSz));
+            roSec.emit_bytes(ch.rawBytes);
+        }
     }
     defineSym(obj, moduleSymbolName(entrySymbol, "__bronze_source_texts"), roIdx, textsOff,
-              activeTexts.size() * 16u, SymbolBinding::Local);
+              roSec.data.size() - textsOff, SymbolBinding::Local);
 
-    // SoA source map payload: file_idx[N], desc_idx[N], begin[N], len[N].
-    std::vector<uint8_t> raw;
-    raw.reserve(entries.size() * 16u);
-    for (const auto& e : entries) appendU32Le(raw, e.activeFileIdx);
-    for (const auto& e : entries) appendU32Le(raw, e.descIdx);
-    for (const auto& e : entries) appendU32Le(raw, e.begin);
-    for (const auto& e : entries) appendU32Le(raw, e.len);
-    const MaybeCompressed blob = deflateIfSmaller(std::move(raw));
+    // BSM2 SoA metadata payload:
+    //   chunkCompLen[C], chunkRawLen[C],
+    //   fileChunkIdx[F], fileOffset[F], fileLen[F],
+    //   entryFileIdx[N], entryDescIdx[N], entryBegin[N], entryLen[N].
+    const uint32_t chunkCount = static_cast<uint32_t>(chunkRawLen.size());
+    const uint32_t fileCount = static_cast<uint32_t>(activeFiles.size());
+    const uint32_t entryCount = static_cast<uint32_t>(entries.size());
+    std::vector<uint8_t> metaRaw;
+    metaRaw.reserve((static_cast<size_t>(chunkCount) * 2u + static_cast<size_t>(fileCount) * 3u +
+                     static_cast<size_t>(entryCount) * 4u) * 4u);
+    for (uint32_t v : chunkCompLen) appendU32Le(metaRaw, v);
+    for (uint32_t v : chunkRawLen) appendU32Le(metaRaw, v);
+    for (const auto& f : activeFiles) appendU32Le(metaRaw, f.chunkIdx);
+    for (const auto& f : activeFiles) appendU32Le(metaRaw, f.offset);
+    for (const auto& f : activeFiles) appendU32Le(metaRaw, f.len);
+    for (const auto& e : entries) appendU32Le(metaRaw, e.activeFileIdx);
+    for (const auto& e : entries) appendU32Le(metaRaw, e.descIdx);
+    for (const auto& e : entries) appendU32Le(metaRaw, e.begin);
+    for (const auto& e : entries) appendU32Le(metaRaw, e.len);
+    const MaybeCompressed metaBlob = deflateIfSmaller(std::move(metaRaw));
 
     roSec.align_to(4);
     const size_t mapOff = roSec.data.size();
-    roSec.emit32(static_cast<uint32_t>(entries.size()));
-    roSec.emit32(blob.rawSize);
-    roSec.emit32(blob.compSize);
-    roSec.emit_bytes(blob.bytes);
+    roSec.emit32(kSourceMapBsm2Magic);
+    roSec.emit32(chunkCount);
+    roSec.emit32(fileCount);
+    roSec.emit32(entryCount);
+    roSec.emit32(metaBlob.rawSize);
+    roSec.emit32(metaBlob.compSize);
+    roSec.emit_bytes(metaBlob.bytes);
     defineSym(obj, moduleSymbolName(entrySymbol, "__bronze_source_map"), roIdx, mapOff,
               roSec.data.size() - mapOff, SymbolBinding::Local);
     return true;

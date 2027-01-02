@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -16,6 +17,8 @@ namespace bronze::runtime {
 
 namespace {
 
+constexpr uint32_t kSourceMapBsm2Magic = 0x324D5342u;  // "BSM2" LE
+
 struct SourceTextEntry {
     const char* text;
     uint32_t textLen;
@@ -26,9 +29,12 @@ struct SourceSlice {
     const char* text;
     uint32_t begin;
     uint32_t length;
+    uint32_t fileOffset;
     uint32_t fileLength;
-    uint32_t compLen;  // 0 = raw UTF-8; >0 = 4-byte LE rawLen + raw deflate stream
+    uint32_t chunkRawLen;
+    uint32_t compLen;  // 0 = raw UTF-8 at text[0..fileLength); >0 = deflate stream
     uint64_t epoch;
+    uint8_t hasRawLenPrefix;  // 1 = v1 (4-byte LE rawLen prefix), 0 = BSM2 raw deflate
 };
 
 struct PendingSourceMap {
@@ -61,6 +67,89 @@ void materializePendingSourceMaps() {
     g_pendingSourceMaps.clear();
     for (const PendingSourceMap& pm : pending) {
         if (!pm.texts || !pm.table || !pm.table->desc_codes || !pm.blob) continue;
+        if (readU32Le(pm.blob) == kSourceMapBsm2Magic) {
+            const uint32_t chunkCount = readU32Le(pm.blob + 4);
+            const uint32_t fileCount = readU32Le(pm.blob + 8);
+            const uint32_t entryCount = readU32Le(pm.blob + 12);
+            const uint32_t rawMetaSize = readU32Le(pm.blob + 16);
+            const uint32_t compMetaSize = readU32Le(pm.blob + 20);
+            const uint64_t expectedRaw =
+                (static_cast<uint64_t>(chunkCount) * 2ull + static_cast<uint64_t>(fileCount) * 3ull +
+                 static_cast<uint64_t>(entryCount) * 4ull) * 4ull;
+            if (chunkCount == 0 || fileCount == 0 || fileCount > pm.fileCount || entryCount == 0 ||
+                expectedRaw != rawMetaSize || rawMetaSize > support::deflate::kMaxInflateSourceBytes) {
+                continue;
+            }
+            std::string rawBuf;
+            const uint8_t* rawPtr = pm.blob + 24;
+            if (compMetaSize > 0) {
+                if (!support::deflate::inflateRawExact(rawPtr, compMetaSize, rawMetaSize, rawBuf)) continue;
+                rawPtr = reinterpret_cast<const uint8_t*>(rawBuf.data());
+            }
+            const uint8_t* pChunkComp = rawPtr;
+            const uint8_t* pChunkRaw = pChunkComp + static_cast<size_t>(chunkCount) * 4u;
+            const uint8_t* pFileChunk = pChunkRaw + static_cast<size_t>(chunkCount) * 4u;
+            const uint8_t* pFileOff = pFileChunk + static_cast<size_t>(fileCount) * 4u;
+            const uint8_t* pFileLen = pFileOff + static_cast<size_t>(fileCount) * 4u;
+            const uint8_t* pFile = pFileLen + static_cast<size_t>(fileCount) * 4u;
+            const uint8_t* pDesc = pFile + static_cast<size_t>(entryCount) * 4u;
+            const uint8_t* pBegin = pDesc + static_cast<size_t>(entryCount) * 4u;
+            const uint8_t* pLen = pBegin + static_cast<size_t>(entryCount) * 4u;
+
+            struct ChunkInfo {
+                const char* ptr;
+                uint32_t rawLen;
+                uint32_t compLen;
+            };
+            std::vector<ChunkInfo> chunks;
+            chunks.reserve(chunkCount);
+            const char* basePtr = reinterpret_cast<const char*>(pm.texts);
+            uint64_t chunkOff = 0;
+            bool badChunks = false;
+            for (uint32_t c = 0; c < chunkCount; ++c) {
+                const uint32_t cComp = readU32Le(pChunkComp + static_cast<size_t>(c) * 4u);
+                const uint32_t cRaw = readU32Le(pChunkRaw + static_cast<size_t>(c) * 4u);
+                if (cRaw == 0 || cComp > cRaw ||
+                    (cComp > 0 && (cRaw >= support::deflate::kCompressedSourceFlag ||
+                                   cRaw > support::deflate::kMaxInflateSourceBytes))) {
+                    badChunks = true;
+                    break;
+                }
+                const uint64_t stored = cComp > 0 ? cComp : cRaw;
+                if (chunkOff > std::numeric_limits<uint64_t>::max() - stored) {
+                    badChunks = true;
+                    break;
+                }
+                chunks.push_back({basePtr + chunkOff, cRaw, cComp});
+                chunkOff += stored;
+            }
+            if (badChunks) continue;
+
+            for (uint32_t i = 0; i < entryCount; ++i) {
+                const uint32_t fi = readU32Le(pFile + static_cast<size_t>(i) * 4u);
+                const uint32_t di = readU32Le(pDesc + static_cast<size_t>(i) * 4u);
+                const uint32_t begin = readU32Le(pBegin + static_cast<size_t>(i) * 4u);
+                const uint32_t length = readU32Le(pLen + static_cast<size_t>(i) * 4u);
+                if (fi >= fileCount || di >= pm.table->desc_count) continue;
+                const uint32_t ci = readU32Le(pFileChunk + static_cast<size_t>(fi) * 4u);
+                const uint32_t fOff = readU32Le(pFileOff + static_cast<size_t>(fi) * 4u);
+                const uint32_t fLen = readU32Le(pFileLen + static_cast<size_t>(fi) * 4u);
+                if (ci >= chunkCount) continue;
+                const ChunkInfo& ch = chunks[ci];
+                if (fOff > ch.rawLen || fLen > ch.rawLen - fOff) continue;
+                if (begin > fLen || length > fLen - begin) continue;
+                const void* code = pm.table->desc_codes[di];
+                if (!code) continue;
+                if (ch.compLen == 0) {
+                    g_fnSources.insert_or_assign(
+                        code, SourceSlice{ch.ptr + fOff, begin, length, 0, fLen, fLen, 0, pm.epoch, 0});
+                } else {
+                    g_fnSources.insert_or_assign(
+                        code, SourceSlice{ch.ptr, begin, length, fOff, fLen, ch.rawLen, ch.compLen, pm.epoch, 0});
+                }
+            }
+            continue;
+        }
         const uint32_t entryCount = readU32Le(pm.blob);
         const uint32_t rawSize = readU32Le(pm.blob + 4);
         const uint32_t compSize = readU32Le(pm.blob + 8);
@@ -102,7 +191,7 @@ void materializePendingSourceMaps() {
             const void* code = pm.table->desc_codes[di];
             if (!code) continue;
             g_fnSources.insert_or_assign(
-                code, SourceSlice{te.text, begin, length, fileRawLen, fileCompLen, pm.epoch});
+                code, SourceSlice{te.text, begin, length, 0, fileRawLen, fileRawLen, fileCompLen, pm.epoch, 1});
         }
     }
 }
@@ -116,14 +205,18 @@ bool findSource(const void* code, std::string_view& file, uint32_t& begin, uint3
         } else {
             auto cit = g_inflatedSources.find(s.text);
             if (cit == g_inflatedSources.end()) {
+                const uint32_t hdr = s.hasRawLenPrefix ? 4u : 0u;
+                if (s.compLen <= hdr) return false;
                 auto buf = std::make_unique<std::string>();
                 if (!support::deflate::inflateRawExact(
-                        reinterpret_cast<const uint8_t*>(s.text + 4), s.compLen - 4, s.fileLength, *buf)) {
+                        reinterpret_cast<const uint8_t*>(s.text + hdr), s.compLen - hdr, s.chunkRawLen, *buf)) {
                     return false;
                 }
                 cit = g_inflatedSources.emplace(s.text, InflatedSource{std::move(buf), s.epoch}).first;
             }
-            file = *cit->second.data;
+            const std::string& inflated = *cit->second.data;
+            if (s.fileOffset > inflated.size() || s.fileLength > inflated.size() - s.fileOffset) return false;
+            file = std::string_view(inflated).substr(s.fileOffset, s.fileLength);
         }
         begin = s.begin;
         length = s.length;

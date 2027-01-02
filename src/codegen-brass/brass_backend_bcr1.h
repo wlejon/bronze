@@ -74,15 +74,14 @@ void emitDeflatedDeoptSites(brass::object::ObjectFile& obj,
                             const std::string& entrySymbol,
                             const std::string& text);
 
-// Emits `__bronze_source_texts` and deflated `__bronze_source_map` (referencing
-// desc indices in `descs`). Returns true if any source entries were emitted.
+// Emits chunked `__bronze_source_texts` and BSM2 deflated `__bronze_source_map`
+// (referencing desc indices in `descs`). Returns true if any source entries were emitted.
 bool emitPackedSourceMap(brass::object::ObjectFile& obj,
                          brass::object::Section& roSec,
                          int32_t roIdx,
                          const std::string& entrySymbol,
                          const il::Module& module,
                          const std::vector<std::string>& uniqueNames,
-                         const std::vector<std::vector<uint8_t>>* compressedSources,
                          const PackedDescTable& descs);
 
 }  // namespace bronze::codegen

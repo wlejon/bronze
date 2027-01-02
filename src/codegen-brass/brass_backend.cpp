@@ -593,34 +593,21 @@ std::unique_ptr<brass::Module> BrassBackend::buildMirModule(
     }
 
     const size_t sourceFileCount = registerFnSources_ && !companion_ ? module.sourceTexts.size() : 0;
-    compressedSources_.assign(sourceFileCount, {});
     options.source_files.reserve(sourceFileCount);
     for (uint16_t file = 0; file < sourceFileCount; ++file) {
         il2mir::TranslatorOptions::SourceFileMeta sf;
-        for (size_t i = 0; i < module.functions.size(); ++i) {
-            const auto& fn = module.functions[i];
-            if (fn.blocks.empty()) continue;
-            if (fn.sourceFile == file && fn.sourceEnd > fn.sourceBegin &&
-                uniqueNames[i] != "main" && !fn.isCoroutineBody()) {
-                sf.entry_count++;
-            }
-        }
         const std::string& raw = module.sourceTexts[file];
-        sf.text_len = static_cast<uint32_t>(raw.size());
-        if (sf.entry_count > 0 && raw.size() >= 64 && raw.size() < support::deflate::kCompressedSourceFlag) {
-            auto comp = support::deflate::deflateRaw(reinterpret_cast<const uint8_t*>(raw.data()), raw.size());
-            const size_t total = 4 + comp.size();
-            if (total < raw.size() && total < support::deflate::kCompressedSourceFlag) {
-                const uint32_t rawLen = static_cast<uint32_t>(raw.size());
-                auto& blob = compressedSources_[file];
-                blob.resize(total);
-                blob[0] = static_cast<uint8_t>(rawLen & 0xFFu);
-                blob[1] = static_cast<uint8_t>((rawLen >> 8) & 0xFFu);
-                blob[2] = static_cast<uint8_t>((rawLen >> 16) & 0xFFu);
-                blob[3] = static_cast<uint8_t>((rawLen >> 24) & 0xFFu);
-                std::memcpy(blob.data() + 4, comp.data(), comp.size());
-                sf.text_len = static_cast<uint32_t>(total) | support::deflate::kCompressedSourceFlag;
+        if (!raw.empty() && raw.size() <= UINT32_MAX) {
+            for (size_t i = 0; i < module.functions.size(); ++i) {
+                const auto& fn = module.functions[i];
+                if (fn.blocks.empty()) continue;
+                if (fn.sourceFile == file && fn.sourceEnd > fn.sourceBegin &&
+                    fn.sourceEnd <= raw.size() &&
+                    uniqueNames[i] != "main" && !fn.isCoroutineBody()) {
+                    sf.entry_count++;
+                }
             }
+            sf.text_len = static_cast<uint32_t>(raw.size());
         }
         options.source_files.push_back(sf);
     }
@@ -889,7 +876,6 @@ std::optional<brass::object::ObjectFile> BrassBackend::buildObjectFile(
                                          globalCacheCount, methodIcSites,
                                          slowArmed_ ? &slowArmed_->words : nullptr,
                                          interpreted_.empty() ? nullptr : &interpreted_};
-    sectionInputs.compressedSources = &compressedSources_;
     codegen::translateDebugLocations(obj, module, uniqueNames, entrySymbol_);
     codegen::emitBronzeSections(obj, target, sectionInputs, timer);
     if (coldPlan.valid()) {
