@@ -275,6 +275,7 @@ void IlLowering::build_retired_entries(Module& mod) {
         if (s == nullptr || g == nullptr) continue;
         Function* r = mod.create_function(retired_entry_name(s_name), s->return_type(),
                                           Span<const Type>(s->param_types().data(), s->param_types().size()));
+        r->set_cold(true);
         Builder b(mod);
         b.set_function(r);
         BasicBlock* entry = b.append_block("entry");
@@ -314,7 +315,7 @@ bool IlLowering::build_resume_twins(Module& mod) {
         // retire word. In the twin only, so S's fast path pays nothing.
         brass::ResumeTwinOptions twin_options;
         const auto meta = options_.deopt_generic.find(std::string(fn->name()));
-        if (meta != options_.deopt_generic.end()) {
+        if (options_.left.empty() && meta != options_.deopt_generic.end()) {
             const TranslatorOptions::DeoptFunctionMeta& m = meta->second;
             std::vector<std::string> retiring;  // G's speculated functions with a retired entry
             for (const auto& [s_name, g_name] : options_.deopt_speculated) {
@@ -413,7 +414,7 @@ bool IlLowering::build_resume_twins(Module& mod) {
                              [&](size_t i) { ok[i] = brass::finish_resume_twin(drafts[i], &failed[i]) ? 1 : 0; });
     for (size_t i = 0; i < drafts.size(); ++i) {
         if (ok[i]) {
-            if (drafted_from[i]->is_cold() || aot_fast_compile_enabled()) drafts[i].twin->set_cold(true);
+            drafts[i].twin->set_cold(true);
             continue;
         }
         has_error_ = true;
