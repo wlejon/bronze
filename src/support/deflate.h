@@ -36,8 +36,8 @@ private:
     void writeHeaderIfNeeded(std::vector<uint8_t>& out);
     void putBits(uint32_t val, int nbits, std::vector<uint8_t>& out);
     void flushBitsToByte(std::vector<uint8_t>& out);
-    void emitBlock(const uint8_t* data, size_t len, bool isFinal, std::vector<uint8_t>& out);
-    void emitCompressedBlock(const uint8_t* data, size_t len, bool isFinal, std::vector<uint8_t>& out);
+    void emitBlock(const uint8_t* data, size_t histLen, size_t len, bool isFinal, std::vector<uint8_t>& out);
+    void emitCompressedBlock(const uint8_t* data, size_t histLen, size_t len, bool isFinal, std::vector<uint8_t>& out);
     void emitStoredBlock(const uint8_t* data, size_t len, bool isFinal, std::vector<uint8_t>& out);
 
     DeflateFormat format_;
@@ -49,6 +49,7 @@ private:
     uint32_t adler_ = 1;
     uint32_t totalIn_ = 0;
     std::vector<uint8_t> pending_;
+    size_t histLen_ = 0;
 };
 
 // Self-contained streaming RFC 1951 / 1950 / 1952 decompressor.

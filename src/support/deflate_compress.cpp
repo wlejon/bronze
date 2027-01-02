@@ -345,12 +345,13 @@ void Deflater::emitStoredBlock(const uint8_t* data, size_t len, bool isFinal,
     } while (off < len);
 }
 
-void Deflater::emitCompressedBlock(const uint8_t* data, size_t len, bool isFinal,
+void Deflater::emitCompressedBlock(const uint8_t* data, size_t histLen, size_t len, bool isFinal,
                                    std::vector<uint8_t>& out) {
     constexpr uint32_t kHashSize = 32768;
     constexpr uint32_t kHashMask = kHashSize - 1;
+    const size_t totalLen = histLen + len;
     std::vector<int32_t> head(kHashSize, -1);
-    std::vector<int32_t> prev(len, -1);
+    std::vector<int32_t> prev(totalLen, -1);
     auto hash3 = [&](size_t i) -> uint32_t {
         return (((static_cast<uint32_t>(data[i]) << 10) ^
                  (static_cast<uint32_t>(data[i + 1]) << 5) ^
@@ -359,11 +360,11 @@ void Deflater::emitCompressedBlock(const uint8_t* data, size_t len, bool isFinal
     auto findBest = [&](size_t pos, int32_t startCur, int& outLen, int& outDist) {
         outLen = 0;
         outDist = 0;
-        if (pos + 3 > len) return;
-        const int maxLen = static_cast<int>(std::min<size_t>(258, len - pos));
+        if (pos + 3 > totalLen) return;
+        const int maxLen = static_cast<int>(std::min<size_t>(258, totalLen - pos));
         int32_t cur = startCur;
         int steps = 0;
-        while (cur >= 0 && steps < 32) {
+        while (cur >= 0 && steps < 48) {
             const int dist = static_cast<int>(pos) - cur;
             if (dist > 32768) break;
             if (data[cur] == data[pos] && data[cur + 1] == data[pos + 1] &&
@@ -381,7 +382,7 @@ void Deflater::emitCompressedBlock(const uint8_t* data, size_t len, bool isFinal
         }
     };
     auto insertPos = [&](size_t p) -> int32_t {
-        if (p + 3 > len) return -1;
+        if (p + 3 > totalLen) return -1;
         const uint32_t h = hash3(p);
         const int32_t old = head[h];
         prev[p] = old;
@@ -389,19 +390,21 @@ void Deflater::emitCompressedBlock(const uint8_t* data, size_t len, bool isFinal
         return old;
     };
 
+    for (size_t p = 0; p < histLen; ++p) insertPos(p);
+
     std::vector<Token> tokens;
     tokens.reserve(len / 2 + 1);
     uint32_t litFreq[286]{};
     uint32_t distFreq[30]{};
     litFreq[256] = 1;
 
-    size_t pos = 0;
-    while (pos < len) {
+    size_t pos = histLen;
+    while (pos < totalLen) {
         const int32_t oldHead = insertPos(pos);
         int bestLen = 0;
         int bestDist = 0;
         findBest(pos, oldHead, bestLen, bestDist);
-        if (bestLen >= 3 && bestLen < 24 && pos + 4 <= len) {
+        if (bestLen >= 3 && bestLen < 24 && pos + 4 <= totalLen) {
             int nextLen = 0;
             int nextDist = 0;
             const int32_t nextHead = head[hash3(pos + 1)];
@@ -470,7 +473,7 @@ void Deflater::emitCompressedBlock(const uint8_t* data, size_t len, bool isFinal
     const uint64_t stBits = storedBitsFor(len, bitCount_);
 
     if (stBits <= fixedBits && stBits <= dynBits) {
-        emitStoredBlock(data, len, isFinal, out);
+        emitStoredBlock(data + histLen, len, isFinal, out);
         return;
     }
 
@@ -524,7 +527,8 @@ void Deflater::emitCompressedBlock(const uint8_t* data, size_t len, bool isFinal
     }
 }
 
-void Deflater::emitBlock(const uint8_t* data, size_t len, bool isFinal, std::vector<uint8_t>& out) {
+void Deflater::emitBlock(const uint8_t* data, size_t histLen, size_t len, bool isFinal,
+                         std::vector<uint8_t>& out) {
     if (len == 0) {
         putBits(isFinal ? 1u : 0u, 1, out);
         putBits(1u, 2, out);
@@ -533,10 +537,10 @@ void Deflater::emitBlock(const uint8_t* data, size_t len, bool isFinal, std::vec
         return;
     }
     if (len < 16) {
-        emitStoredBlock(data, len, isFinal, out);
+        emitStoredBlock(data + histLen, len, isFinal, out);
         return;
     }
-    emitCompressedBlock(data, len, isFinal, out);
+    emitCompressedBlock(data, histLen, len, isFinal, out);
 }
 
 void Deflater::push(const uint8_t* data, size_t len, std::vector<uint8_t>& out) {
@@ -547,10 +551,15 @@ void Deflater::push(const uint8_t* data, size_t len, std::vector<uint8_t>& out) 
     totalIn_ += static_cast<uint32_t>(len);
 
     pending_.insert(pending_.end(), data, data + len);
-    constexpr size_t kChunkLimit = 65536;
-    while (pending_.size() >= kChunkLimit) {
-        emitBlock(pending_.data(), kChunkLimit, /*isFinal=*/false, out);
-        pending_.erase(pending_.begin(), pending_.begin() + kChunkLimit);
+    constexpr size_t kChunkLimit = 131072;
+    constexpr size_t kWindowSize = 32768;
+    while (pending_.size() - histLen_ >= kChunkLimit) {
+        emitBlock(pending_.data(), histLen_, kChunkLimit, /*isFinal=*/false, out);
+        const size_t consumed = histLen_ + kChunkLimit;
+        const size_t newHist = std::min<size_t>(kWindowSize, consumed);
+        const size_t drop = consumed - newHist;
+        pending_.erase(pending_.begin(), pending_.begin() + static_cast<ptrdiff_t>(drop));
+        histLen_ = newHist;
     }
 }
 
@@ -558,8 +567,9 @@ void Deflater::finish(std::vector<uint8_t>& out) {
     if (finished_) return;
     finished_ = true;
     writeHeaderIfNeeded(out);
-    emitBlock(pending_.data(), pending_.size(), /*isFinal=*/true, out);
+    emitBlock(pending_.data(), histLen_, pending_.size() - histLen_, /*isFinal=*/true, out);
     pending_.clear();
+    histLen_ = 0;
     flushBitsToByte(out);
 
     if (format_ == DeflateFormat::Zlib) {
