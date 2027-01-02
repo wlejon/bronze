@@ -643,10 +643,7 @@ bool lower_ops_instruction(
         case BronzeOp::RelGe: {
             Value* op0 = lowering->ensure_type(get_opd(0), Type::i64(), b);
             Value* op1 = lowering->ensure_type(get_opd(1), Type::i64(), b);
-            const char* helper = (inst_ast.op == BronzeOp::RelLt) ? "bronze_rel_lt" :
-                                 (inst_ast.op == BronzeOp::RelLe) ? "bronze_rel_le" :
-                                 (inst_ast.op == BronzeOp::RelGt) ? "bronze_rel_gt" : "bronze_rel_ge";
-            res_val = lower_dynamic_relational(lowering->prop_lowering(), b, inst_ast.op, op0, op1, helper);
+            res_val = lowering->dynamic_relational(b, inst_ast.op, op0, op1);
             lowering->note_boolean(res_val);
             return true;
         }

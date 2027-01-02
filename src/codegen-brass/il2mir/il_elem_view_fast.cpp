@@ -141,7 +141,7 @@ void PropertyLoweringHelper::lower_view_set_fast(Builder& b, Value* obj, Value* 
 
     b.position_at_end(stub);
     b.build_call(stub_sym(kViewSetStub), Type::void_type(),
-                 {obj, idx32, boxed_key(b, index), val, b.build_iconst_i32(static_cast<int32_t>(strict))});
+                 {obj, idx32, boxed_key(b, index), val, write_mode(b, strict)});
     b.build_br(bb_done);
 }
 

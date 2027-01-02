@@ -92,7 +92,7 @@ bool lower_property_instruction(
             // `a[0]`: an index-named read is the element read, which no
             // shape way can answer.
             if (int32_t k = 0; index_key(lowering, inst_ast.index, k)) {
-                res_val = prop_lowering.lower_elem_get(b, obj_val, b.build_iconst_i32(k));
+                res_val = lowering->elem_get(b, obj_val, b.build_iconst_i32(k));
                 return true;
             }
             const IcSite site = prop_lowering.ic_site_ref(b, inst_ast.ic_index);
@@ -132,7 +132,7 @@ bool lower_property_instruction(
             // index-named definition stay bronze_prop_define's, which
             // defines rather than assigns.
             if (int32_t k = 0; strict < kDefineWriteMode && index_key(lowering, inst_ast.index, k)) {
-                prop_lowering.lower_elem_set(b, obj_val, b.build_iconst_i32(k), val, strict);
+                lowering->elem_set(b, obj_val, b.build_iconst_i32(k), val, strict);
                 return true;
             }
             if (int32_t k = 0; strict == kLiteralElementWriteMode && index_key(lowering, inst_ast.index, k)) {

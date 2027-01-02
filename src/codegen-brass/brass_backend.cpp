@@ -356,7 +356,8 @@ brass::object::FunctionPlacement buildFunctionPlacement(
                                          : uniqueNames[i];
         const brass::Function* mirFn = mirMod.get_function(mirName);
         if (!mirFn) continue;
-        if (superseded[i] || mirFn->is_cold() || fn.heat == il::Function::Heat::Never) {
+        if (superseded[i] || fn.heat == il::Function::Heat::Never || fn.heat == il::Function::Heat::Entered ||
+            (mirFn->is_cold() && fn.harvestEntries == 0)) {
             coldMirNames.insert(mirFn->name());
             continue;
         }

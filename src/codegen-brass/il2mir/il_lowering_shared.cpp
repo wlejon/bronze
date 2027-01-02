@@ -63,6 +63,10 @@ const SharedSpec& spec_of(SharedOp op) {
         {"__bronze_shared_sub", 2, 0, kArith},
         {"__bronze_shared_mul", 2, 0, kArith},
         {"__bronze_shared_div", 2, 0, kArith},
+        {"__bronze_shared_rel_lt", 2, 0, 0, Type::i32()},
+        {"__bronze_shared_rel_le", 2, 0, 0, Type::i32()},
+        {"__bronze_shared_rel_gt", 2, 0, 0, Type::i32()},
+        {"__bronze_shared_rel_ge", 2, 0, 0, Type::i32()},
         {"__bronze_shared_truthy", 1, 0, arms({0, 1, 2, 3, 4}), Type::i32()},
         {"__bronze_shared_strict_eq", 2, 0, arms({0, 1, 2, 3, 4, 5, 6}), Type::i32()},
         {"__bronze_shared_call", 2, kArgs, kNamed},
@@ -94,6 +98,19 @@ Value* IlLowering::dynamic_arith(Builder& b, BronzeOp op, Value* lhs, Value* rhs
                                                   : SharedOp::Div;
     if (Value* called = call_shared(b, shared, {lhs, rhs})) return called;
     return inline_arith(prop_lowering_, b, op, lhs, rhs);
+}
+
+Value* IlLowering::dynamic_relational(Builder& b, BronzeOp op, Value* lhs, Value* rhs) {
+    const SharedOp shared = op == BronzeOp::RelLt   ? SharedOp::RelLt
+                            : op == BronzeOp::RelLe ? SharedOp::RelLe
+                            : op == BronzeOp::RelGt ? SharedOp::RelGt
+                                                    : SharedOp::RelGe;
+    if (Value* called = call_shared(b, shared, {lhs, rhs})) return called;
+    const char* helper = op == BronzeOp::RelLt   ? "bronze_rel_lt"
+                         : op == BronzeOp::RelLe ? "bronze_rel_le"
+                         : op == BronzeOp::RelGt ? "bronze_rel_gt"
+                                                 : "bronze_rel_ge";
+    return lower_dynamic_relational(prop_lowering_, b, op, lhs, rhs, helper);
 }
 
 Value* IlLowering::elem_get(Builder& b, Value* obj, Value* index) {
@@ -143,6 +160,8 @@ bool IlLowering::shares_operations() const {
 
 bool IlLowering::can_share_op(SharedOp op) const {
     if (!shares_operations()) return false;
+    const bool is_rel = op == SharedOp::RelLt || op == SharedOp::RelLe || op == SharedOp::RelGt || op == SharedOp::RelGe;
+    if (is_rel && options_.cache_evidence) return false;
     if (!options_.cache_evidence) {
         const SharedSpec& spec = spec_of(op);
         if ((spec.takes & kCache) && prop_lowering_.ic_site_count() == 0) return false;
@@ -303,6 +322,18 @@ bool IlLowering::build_shared_body(Function& fn, SharedOp op) {
         case SharedOp::Sub: result = arith(BronzeOp::Sub); break;
         case SharedOp::Mul: result = arith(BronzeOp::Mul); break;
         case SharedOp::Div: result = arith(BronzeOp::Div); break;
+        case SharedOp::RelLt:
+            result = lower_dynamic_relational(prop_lowering_, b, BronzeOp::RelLt, params[0], params[1], "bronze_rel_lt");
+            break;
+        case SharedOp::RelLe:
+            result = lower_dynamic_relational(prop_lowering_, b, BronzeOp::RelLe, params[0], params[1], "bronze_rel_le");
+            break;
+        case SharedOp::RelGt:
+            result = lower_dynamic_relational(prop_lowering_, b, BronzeOp::RelGt, params[0], params[1], "bronze_rel_gt");
+            break;
+        case SharedOp::RelGe:
+            result = lower_dynamic_relational(prop_lowering_, b, BronzeOp::RelGe, params[0], params[1], "bronze_rel_ge");
+            break;
         case SharedOp::Count: break;
     }
     prop_lowering_.set_shared_site(nullptr);
@@ -336,6 +367,19 @@ bool IlLowering::aot_shared_eligible_for(const BronzeFunction& fn_ast) const {
         if (total >= kAotSharedMinInsts) return true;
     }
     return false;
+}
+
+bool IlLowering::aot_shared_loop_free(const BronzeFunction& fn_ast) const {
+    static const bool enabled = [] {
+        const char* env = std::getenv("BRONZE_NO_AOT_FAST_COMPILE");
+        return !(env != nullptr && std::string_view(env) == "1");
+    }();
+    if (!enabled || !aot_shared_eligible_for(fn_ast)) return false;
+    const std::vector<uint8_t> in_loop = compute_blocks_in_loop(fn_ast);
+    for (uint8_t f : in_loop) {
+        if (f != 0) return false;
+    }
+    return true;
 }
 
 std::vector<uint8_t> IlLowering::compute_blocks_in_loop(const BronzeFunction& fn_ast) const {

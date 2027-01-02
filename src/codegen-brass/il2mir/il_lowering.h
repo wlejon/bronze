@@ -24,8 +24,8 @@ class IlLowering;
 
 // The operations with a shared form (il_lowering_shared.cpp).
 enum class SharedOp : uint8_t {
-    PropGet, LengthGet, PropSet, ElemGet, ElemSet, Add, Sub, Mul, Div, Truthy, StrictEq, CallDynamic, MethodCall, Construct,
-    ObjectLiteral, Count
+    PropGet, LengthGet, PropSet, ElemGet, ElemSet, Add, Sub, Mul, Div, RelLt, RelLe, RelGt, RelGe, Truthy, StrictEq,
+    CallDynamic, MethodCall, Construct, ObjectLiteral, Count
 };
 
 // What a shared operation's site gives it beside its operands, of what the
@@ -109,6 +109,7 @@ public:
     bool use_shared_ops() const noexcept { return jit_shares_operations() || use_shared_ops_; }
     void set_use_shared_ops(bool on) noexcept { use_shared_ops_ = on; }
     bool aot_shared_eligible_for(const BronzeFunction& fn_ast) const;
+    bool aot_shared_loop_free(const BronzeFunction& fn_ast) const;
     // Whether `fn_ast` should be lowered compactly and marked cold in MIR.
     bool is_cold_function(const BronzeFunction& fn_ast) const noexcept {
         return fn_ast.cold || (fn_ast.superseded_generic && !options_.count_slow_sites &&
@@ -126,6 +127,8 @@ public:
     bool is_number_slot_key(uint32_t key) const;
     // `+ - * /` on two Values, shared or inline.
     Value* dynamic_arith(Builder& b, BronzeOp op, Value* lhs, Value* rhs);
+    // `< <= > >=` on two Values, shared (AOT) or inline.
+    Value* dynamic_relational(Builder& b, BronzeOp op, Value* lhs, Value* rhs);
     // `obj[index]`, shared or inline.
     Value* elem_get(Builder& b, Value* obj, Value* index);
     // `obj[index] = val`, and `===` on two Values, likewise.
