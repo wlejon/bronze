@@ -66,7 +66,9 @@ void materializePendingSourceMaps() {
     std::vector<PendingSourceMap> pending = std::move(g_pendingSourceMaps);
     g_pendingSourceMaps.clear();
     for (const PendingSourceMap& pm : pending) {
-        if (!pm.texts || !pm.table || !pm.table->desc_codes || !pm.blob) continue;
+        if (!pm.texts || !pm.table || !pm.blob) continue;
+        std::vector<const void*> descCodes;
+        if (!readBcrDescCodes(*pm.table, descCodes)) continue;
         if (readU32Le(pm.blob) == kSourceMapBsm2Magic) {
             const uint32_t chunkCount = readU32Le(pm.blob + 4);
             const uint32_t fileCount = readU32Le(pm.blob + 8);
@@ -130,7 +132,7 @@ void materializePendingSourceMaps() {
                 const uint32_t di = readU32Le(pDesc + static_cast<size_t>(i) * 4u);
                 const uint32_t begin = readU32Le(pBegin + static_cast<size_t>(i) * 4u);
                 const uint32_t length = readU32Le(pLen + static_cast<size_t>(i) * 4u);
-                if (fi >= fileCount || di >= pm.table->desc_count) continue;
+                if (fi >= fileCount || di >= descCodes.size()) continue;
                 const uint32_t ci = readU32Le(pFileChunk + static_cast<size_t>(fi) * 4u);
                 const uint32_t fOff = readU32Le(pFileOff + static_cast<size_t>(fi) * 4u);
                 const uint32_t fLen = readU32Le(pFileLen + static_cast<size_t>(fi) * 4u);
@@ -138,7 +140,7 @@ void materializePendingSourceMaps() {
                 const ChunkInfo& ch = chunks[ci];
                 if (fOff > ch.rawLen || fLen > ch.rawLen - fOff) continue;
                 if (begin > fLen || length > fLen - begin) continue;
-                const void* code = pm.table->desc_codes[di];
+                const void* code = descCodes[di];
                 if (!code) continue;
                 if (ch.compLen == 0) {
                     g_fnSources.insert_or_assign(
@@ -172,7 +174,7 @@ void materializePendingSourceMaps() {
             const uint32_t di = readU32Le(pDesc + static_cast<size_t>(i) * 4u);
             const uint32_t begin = readU32Le(pBegin + static_cast<size_t>(i) * 4u);
             const uint32_t length = readU32Le(pLen + static_cast<size_t>(i) * 4u);
-            if (fi >= pm.fileCount || di >= pm.table->desc_count) continue;
+            if (fi >= pm.fileCount || di >= descCodes.size()) continue;
             const SourceTextEntry& te = pm.texts[fi];
             if (!te.text) continue;
             const bool isCompressed = (te.textLen & support::deflate::kCompressedSourceFlag) != 0;
@@ -188,7 +190,7 @@ void materializePendingSourceMaps() {
                 fileRawLen = te.textLen;
             }
             if (begin > fileRawLen || length > fileRawLen - begin) continue;
-            const void* code = pm.table->desc_codes[di];
+            const void* code = descCodes[di];
             if (!code) continue;
             g_fnSources.insert_or_assign(
                 code, SourceSlice{te.text, begin, length, 0, fileRawLen, fileRawLen, fileCompLen, pm.epoch, 1});
@@ -282,7 +284,7 @@ extern "C" void bronze_register_fn_source_map(const void* texts, uint32_t fileCo
                                               const void* blob) {
     if (!texts || fileCount == 0 || !blob) return;
     const bronze_packed_code_table* tbl = asPackedCodeTable(ranges, rangeCount);
-    if (!tbl || !tbl->desc_codes) return;
+    if (!tbl) return;
     const uint64_t epoch = rtCurrentModuleEpoch();
     g_pendingSourceMaps.push_back(PendingSourceMap{
         static_cast<const SourceTextEntry*>(texts),

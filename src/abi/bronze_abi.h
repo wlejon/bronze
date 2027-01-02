@@ -396,18 +396,27 @@ typedef struct bronze_code_range {
 #define BRONZE_CODE_RANGE_SM_CHUNKED 4u
 
 #define BRONZE_CODE_RANGE_COUNT_PACKED 0x80000000u
-#define BRONZE_PACKED_CODE_TABLE_MAGIC 0x31524342u /* "BCR1" */
-#define BRONZE_PACKED_CODE_TABLE_VER   1u
+#define BRONZE_PACKED_CODE_TABLE_MAGIC    0x31524342u /* "BCR1" */
+#define BRONZE_PACKED_CODE_TABLE_VER      1u
+#define BRONZE_PACKED_CODE_TABLE_MAGIC_V2 0x32524342u /* "BCR2" */
+#define BRONZE_PACKED_CODE_TABLE_VER_V2   2u
 
 /*
- * Packed AOT code-range and debug metadata table (BCR1). Emitted at
+ * Packed AOT code-range and debug metadata table (BCR1 / BCR2). Emitted at
  * `<entry>_code_ranges` / `bronze_object_code_ranges` when
  * `<entry>_code_range_count` carries BRONZE_CODE_RANGE_COUNT_PACKED
- * (low 31 bits = range_count). Keeps only `.text` entry pointers and the
- * deduplicated file / chunk pointer tables as relocations; all other links
- * are dense uint32_t indices inside deflated SoA blobs.
+ * (low 31 bits = range_count).
+ *
+ * BCR1 keeps `.text` entry pointers in `code_addrs[]` and `desc_codes[]`.
+ * BCR2 (used for single-`.text` AotLinker images) stores a single `.text` base
+ * pointer directly in `code_addrs` (`const void* text_base`), sets
+ * `desc_codes = NULL`, prepends modular u32 delta `code_off[range_count]`
+ * (`UINT32_MAX` = NULL, else `text_base + prev`) to `bounds_blob`, and appends
+ * modular u32 delta `desc_code_off[desc_count]` to `debug_blob` right after
+ * `desc.flags`.
  *
  * `bounds_blob` (inflated once at registration):
+ *   [BCR2 only] u32 code_off_delta[range_count]
  *   u32 code_size[range_count]
  *   u32 sm_chunk_idx[range_count]   (UINT32_MAX = none)
  *   u32 sm_fn_idx[range_count]
@@ -416,6 +425,7 @@ typedef struct bronze_code_range {
  *   u32 name_pool_bytes, u32 inline_frame_count
  *   char name_pool[name_pool_bytes] (NUL-terminated; offset 0 is "")
  *   desc SoA [desc_count]: name_off, file_idx, def_line, def_col, flags
+ *   [BCR2 only] u32 desc_code_off_delta[desc_count]
  *   inline_frame SoA [inline_frame_count]: desc_idx, line, col, file_idx, parent
  *   range debug SoA [range_count]: desc_idx, pc_chunk_idx, pc_fn_idx,
  *                                  inl_off, inl_cnt, flags

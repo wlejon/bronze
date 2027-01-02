@@ -716,7 +716,7 @@ std::unique_ptr<brass::Module> BrassBackend::buildMirModule(
 }
 
 std::optional<brass::object::ObjectFile> BrassBackend::buildObjectFile(
-    const il::Module& module, DiagnosticSink& diags) {
+    const il::Module& module, DiagnosticSink& diags, bool allowBcr2) {
     if (cancelFlag_ && cancelFlag_->load(std::memory_order_acquire)) return std::nullopt;
     // The inside of the CLI's "codegen" phase, one level deeper.
     support::PhaseTimer timer(support::timingsEnabled(), 4);
@@ -876,6 +876,7 @@ std::optional<brass::object::ObjectFile> BrassBackend::buildObjectFile(
                                          globalCacheCount, methodIcSites,
                                          slowArmed_ ? &slowArmed_->words : nullptr,
                                          interpreted_.empty() ? nullptr : &interpreted_};
+    sectionInputs.allowBcr2 = allowBcr2;
     codegen::translateDebugLocations(obj, module, uniqueNames, entrySymbol_);
     codegen::emitBronzeSections(obj, target, sectionInputs, timer);
     if (coldPlan.valid()) {
@@ -923,7 +924,7 @@ brass::object::ObjectFile BrassBackend::buildDataImage(const il::Module& module,
 
 bool BrassBackend::emitObject(const il::Module& module, const std::string& outputPath,
                               DiagnosticSink& diags) {
-    auto obj = buildObjectFile(module, diags);
+    auto obj = buildObjectFile(module, diags, /*allowBcr2=*/false);
     if (!obj) {
         return false;
     }

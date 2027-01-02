@@ -16,9 +16,16 @@ uint32_t readU32Le(const uint8_t* p) noexcept {
            (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
 }
 
+bool isBcr2(const bronze_packed_code_table& raw) noexcept {
+    return raw.magic == BRONZE_PACKED_CODE_TABLE_MAGIC_V2 &&
+           raw.version == BRONZE_PACKED_CODE_TABLE_VER_V2;
+}
+
 bool validBcr1Header(const bronze_packed_code_table& raw) noexcept {
-    return raw.magic == BRONZE_PACKED_CODE_TABLE_MAGIC &&
-           raw.version == BRONZE_PACKED_CODE_TABLE_VER &&
+    const bool v1 = raw.magic == BRONZE_PACKED_CODE_TABLE_MAGIC &&
+                    raw.version == BRONZE_PACKED_CODE_TABLE_VER;
+    const bool v2 = isBcr2(raw) && raw.desc_codes == nullptr;
+    return (v1 || v2) &&
            raw.range_count > 0 && raw.range_count < BRONZE_CODE_RANGE_COUNT_PACKED &&
            raw.code_addrs != nullptr && raw.bounds_blob != nullptr;
 }
@@ -51,21 +58,77 @@ const bronze_packed_code_table* asPackedCodeTable(const void* ranges, uint32_t c
 
 bool readBcr1Bounds(const bronze_packed_code_table& raw, Bcr1Bounds& out) {
     if (!validBcr1Header(raw)) return false;
-    const uint64_t expected = static_cast<uint64_t>(raw.range_count) * 12u;
+    const bool v2 = isBcr2(raw);
+    const uint64_t expected = static_cast<uint64_t>(raw.range_count) * (v2 ? 16u : 12u);
     if (raw.bounds_raw_size != expected) return false;
     std::vector<uint8_t> buf;
     if (!loadBlob(raw.bounds_blob, raw.bounds_raw_size, raw.bounds_comp_size, buf)) return false;
     const uint32_t n = raw.range_count;
+    out.codeAddr.resize(n);
     out.codeSize.resize(n);
     out.smChunkIdx.resize(n);
     out.smFnIdx.resize(n);
-    const uint8_t* p0 = buf.data();
+    const uint8_t* pOff = v2 ? buf.data() : nullptr;
+    const uint8_t* p0 = v2 ? (buf.data() + static_cast<size_t>(n) * 4u) : buf.data();
     const uint8_t* p1 = p0 + static_cast<size_t>(n) * 4u;
     const uint8_t* p2 = p1 + static_cast<size_t>(n) * 4u;
+    const auto baseAddr = reinterpret_cast<uintptr_t>(raw.code_addrs);
+    uint32_t prevOff = 0;
     for (uint32_t i = 0; i < n; ++i) {
+        if (v2) {
+            prevOff = static_cast<uint32_t>(prevOff + readU32Le(pOff + static_cast<size_t>(i) * 4u));
+            if (prevOff == UINT32_MAX) {
+                out.codeAddr[i] = nullptr;
+            } else {
+                if (prevOff > std::numeric_limits<uintptr_t>::max() - baseAddr) return false;
+                out.codeAddr[i] = reinterpret_cast<const void*>(baseAddr + prevOff);
+            }
+        } else {
+            out.codeAddr[i] = raw.code_addrs[i];
+        }
         out.codeSize[i] = readU32Le(p0 + static_cast<size_t>(i) * 4u);
         out.smChunkIdx[i] = readU32Le(p1 + static_cast<size_t>(i) * 4u);
         out.smFnIdx[i] = readU32Le(p2 + static_cast<size_t>(i) * 4u);
+    }
+    return true;
+}
+
+bool readBcrDescCodes(const bronze_packed_code_table& raw, std::vector<const void*>& out) {
+    out.clear();
+    if (!validBcr1Header(raw)) return false;
+    const uint32_t descCount = raw.desc_count;
+    if (descCount == 0) return true;
+    if (!isBcr2(raw)) {
+        if (!raw.desc_codes) return false;
+        out.assign(raw.desc_codes, raw.desc_codes + descCount);
+        return true;
+    }
+    if (!raw.debug_blob) return false;
+    std::vector<uint8_t> buf;
+    if (!loadBlob(raw.debug_blob, raw.debug_raw_size, raw.debug_comp_size, buf)) return false;
+    if (buf.size() < 8) return false;
+    const uint32_t namePoolBytes = readU32Le(buf.data());
+    const uint32_t inlCount = readU32Le(buf.data() + 4);
+    const uint64_t need = 8ull + namePoolBytes +
+                          static_cast<uint64_t>(descCount) * 24ull +
+                          static_cast<uint64_t>(inlCount) * 20ull +
+                          static_cast<uint64_t>(raw.range_count) * 24ull;
+    if (need != buf.size()) return false;
+    const uint8_t* dCodeOff = buf.data() + 8u + namePoolBytes + static_cast<size_t>(descCount) * 20u;
+    const auto baseAddr = reinterpret_cast<uintptr_t>(raw.code_addrs);
+    out.resize(descCount);
+    uint32_t prevOff = 0;
+    for (uint32_t i = 0; i < descCount; ++i) {
+        prevOff = static_cast<uint32_t>(prevOff + readU32Le(dCodeOff + static_cast<size_t>(i) * 4u));
+        if (prevOff == UINT32_MAX) {
+            out[i] = nullptr;
+        } else {
+            if (prevOff > std::numeric_limits<uintptr_t>::max() - baseAddr) {
+                out.clear();
+                return false;
+            }
+            out[i] = reinterpret_cast<const void*>(baseAddr + prevOff);
+        }
     }
     return true;
 }
@@ -79,10 +142,11 @@ const MaterializedBcr1* PackedBcr1Table::materialize() {
         if (!loadBlob(raw->debug_blob, raw->debug_raw_size, raw->debug_comp_size, buf)) return;
         if (buf.size() < 8) return;
 
+        const bool v2 = isBcr2(*raw);
         const uint32_t namePoolBytes = readU32Le(buf.data());
         const uint32_t inlCount = readU32Le(buf.data() + 4);
         const uint64_t need = 8ull + namePoolBytes +
-                              static_cast<uint64_t>(raw->desc_count) * 20ull +
+                              static_cast<uint64_t>(raw->desc_count) * (v2 ? 24ull : 20ull) +
                               static_cast<uint64_t>(inlCount) * 20ull +
                               static_cast<uint64_t>(raw->range_count) * 24ull;
         if (need != buf.size()) return;
@@ -93,14 +157,17 @@ const MaterializedBcr1* PackedBcr1Table::materialize() {
         size_t off = 8u + namePoolBytes;
 
         const uint32_t descCount = raw->desc_count;
-        if (descCount > 0 && !raw->desc_codes) return;
+        if (!v2 && descCount > 0 && !raw->desc_codes) return;
         const uint8_t* dName = buf.data() + off;
         const uint8_t* dFile = dName + static_cast<size_t>(descCount) * 4u;
         const uint8_t* dLine = dFile + static_cast<size_t>(descCount) * 4u;
         const uint8_t* dCol = dLine + static_cast<size_t>(descCount) * 4u;
         const uint8_t* dFlags = dCol + static_cast<size_t>(descCount) * 4u;
-        off += static_cast<size_t>(descCount) * 20u;
+        const uint8_t* dCodeOff = v2 ? (dFlags + static_cast<size_t>(descCount) * 4u) : nullptr;
+        off += static_cast<size_t>(descCount) * (v2 ? 24u : 20u);
 
+        const auto baseAddr = reinterpret_cast<uintptr_t>(raw->code_addrs);
+        uint32_t prevCodeOff = 0;
         m->descs.resize(descCount);
         for (uint32_t i = 0; i < descCount; ++i) {
             const uint32_t nOff = readU32Le(dName + static_cast<size_t>(i) * 4u);
@@ -111,13 +178,24 @@ const MaterializedBcr1* PackedBcr1Table::materialize() {
                 if (!raw->files || fIdx >= raw->file_count) return;
                 fileStr = raw->files[fIdx] ? raw->files[fIdx] : "";
             }
+            const void* codePtr = nullptr;
+            if (v2) {
+                prevCodeOff = static_cast<uint32_t>(
+                    prevCodeOff + readU32Le(dCodeOff + static_cast<size_t>(i) * 4u));
+                if (prevCodeOff != UINT32_MAX) {
+                    if (prevCodeOff > std::numeric_limits<uintptr_t>::max() - baseAddr) return;
+                    codePtr = reinterpret_cast<const void*>(baseAddr + prevCodeOff);
+                }
+            } else {
+                codePtr = raw->desc_codes[i];
+            }
             m->descs[i] = bronze_fn_desc{
                 m->namePool.c_str() + nOff,
                 fileStr,
                 readU32Le(dLine + static_cast<size_t>(i) * 4u),
                 readU32Le(dCol + static_cast<size_t>(i) * 4u),
                 readU32Le(dFlags + static_cast<size_t>(i) * 4u),
-                raw->desc_codes[i],
+                codePtr,
             };
         }
 
@@ -177,7 +255,7 @@ const MaterializedBcr1* PackedBcr1Table::materialize() {
                 inlPtr = &m->inlineFrames[iOff];
             }
             m->ranges[i] = bronze_code_range{
-                raw->code_addrs[i],
+                bounds.codeAddr[i],
                 bounds.codeSize[i],
                 pcCnt,
                 descPtr,

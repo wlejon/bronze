@@ -334,7 +334,7 @@ void emitPcTablesAndCodeRanges(
     ObjectFile& obj, Section& roSec, int32_t roIdx,
     const std::string& entrySymbol, const std::vector<std::string>& sourceFiles,
     const PackedDescTable& descs,
-    const std::unordered_set<std::string>& stubs, support::PhaseTimer& timer) {
+    const std::unordered_set<std::string>& stubs, bool allowBcr2, support::PhaseTimer& timer) {
     std::unordered_map<std::string, const brass::FunctionDebugTable*> debugTableMap;
     for (const auto& dt : obj.debug_tables) {
         debugTableMap[dt.function_name()] = &dt;
@@ -460,7 +460,7 @@ void emitPcTablesAndCodeRanges(
         ranges.push_back(std::move(r));
     }
     emitPackedCodeTable(obj, roSec, roIdx, entrySymbol, filesSym, static_cast<uint32_t>(sourceFiles.size()),
-                        descs, pcChunks, smChunks, allInlineFrames, ranges);
+                        descs, pcChunks, smChunks, allInlineFrames, ranges, allowBcr2);
     timer.mark("code ranges");
 }
 
@@ -841,7 +841,8 @@ void emitBronzeSections(ObjectFile& obj, const brass::Target& target, const Sect
             if ((*in.interpreted)[i] != UINT32_MAX) stubs.insert(in.uniqueNames[i]);
         }
     }
-    emitPcTablesAndCodeRanges(obj, roSec, roIdx, entrySymbol, in.module.sourceFiles, descs, stubs, timer);
+    emitPcTablesAndCodeRanges(obj, roSec, roIdx, entrySymbol, in.module.sourceFiles, descs, stubs,
+                              in.allowBcr2, timer);
 
     std::vector<std::string> entryCells;
     for (const uint32_t s : deopt.retirable) entryCells.push_back(in.uniqueNames[s]);

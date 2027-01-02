@@ -14,6 +14,7 @@ namespace bronze::runtime {
 // Validates a BCR1 packed table header and inflates its bounds_blob (if compressed)
 // into parallel arrays of size `raw->range_count`.
 struct Bcr1Bounds {
+    std::vector<const void*> codeAddr;
     std::vector<uint32_t> codeSize;
     std::vector<uint32_t> smChunkIdx;
     std::vector<uint32_t> smFnIdx;
@@ -22,6 +23,7 @@ struct Bcr1Bounds {
 bool isPackedCodeRangeCount(uint32_t count) noexcept;
 const bronze_packed_code_table* asPackedCodeTable(const void* ranges, uint32_t count) noexcept;
 bool readBcr1Bounds(const bronze_packed_code_table& raw, Bcr1Bounds& out);
+bool readBcrDescCodes(const bronze_packed_code_table& raw, std::vector<const void*>& out);
 
 struct MaterializedBcr1 {
     std::string namePool;

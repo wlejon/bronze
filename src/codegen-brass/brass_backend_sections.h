@@ -65,6 +65,9 @@ struct SectionInputs {
     // metadata are materialized lazily in TieredProgramImage.
     bool emitDescriptors = true;
     bool emitSourceEntries = true;
+    // True when output goes straight to brass's AotLinker (single `.text` base),
+    // enabling BCR2 base+delta code-address compaction. False for `.o` output.
+    bool allowBcr2 = false;
 };
 
 // Appends the bronze-owned sections to `obj`, in place:

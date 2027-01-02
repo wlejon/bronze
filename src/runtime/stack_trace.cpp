@@ -119,8 +119,8 @@ struct CodeRangeRegistry {
             PackedBcr1Table* rawPt = pt.get();
             packed_tables.emplace(ranges, std::move(pt));
             for (uint32_t i = 0; i < tbl->range_count; ++i) {
-                if (!tbl->code_addrs[i] || bounds.codeSize[i] == 0) continue;
-                const uintptr_t s = reinterpret_cast<uintptr_t>(tbl->code_addrs[i]);
+                if (!bounds.codeAddr[i] || bounds.codeSize[i] == 0) continue;
+                const uintptr_t s = reinterpret_cast<uintptr_t>(bounds.codeAddr[i]);
                 const uintptr_t e = s + bounds.codeSize[i];
                 if (s < mn) mn = s;
                 if (e > mx) mx = e;

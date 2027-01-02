@@ -151,7 +151,8 @@ public:
                                                   std::vector<uint32_t>* globalReadKeysOut = nullptr);
 
     std::optional<brass::object::ObjectFile> buildObjectFile(const il::Module& module,
-                                                            DiagnosticSink& diags);
+                                                            DiagnosticSink& diags,
+                                                            bool allowBcr2 = true);
 
     // The bronze-owned sections alone (brass_backend_sections.h), for a MIR
     // module that another engine runs (the tiered pipeline): the tables,

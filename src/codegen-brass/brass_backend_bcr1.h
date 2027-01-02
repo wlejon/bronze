@@ -64,7 +64,8 @@ void emitPackedCodeTable(brass::object::ObjectFile& obj,
                          const ChunkTable& pcChunks,
                          const ChunkTable& smChunks,
                          const std::vector<PackedInlineFrame>& inlineFrames,
-                         const std::vector<PackedRangeInput>& ranges);
+                         const std::vector<PackedRangeInput>& ranges,
+                         bool allowBcr2 = false);
 
 // Emits deflated `__bronze_deopt_sites` blob (12-byte "\x01DSZ" + u32 rawLen + u32 compLen
 // header when smaller than raw, otherwise raw NUL-terminated string).

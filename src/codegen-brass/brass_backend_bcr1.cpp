@@ -9,6 +9,7 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace bronze::codegen {
@@ -170,7 +171,8 @@ void emitPackedCodeTable(ObjectFile& obj, Section& roSec, int32_t roIdx,
                          uint32_t fileCount, const PackedDescTable& descs,
                          const ChunkTable& pcChunks, const ChunkTable& smChunks,
                          const std::vector<PackedInlineFrame>& inlineFrames,
-                         const std::vector<PackedRangeInput>& ranges) {
+                         const std::vector<PackedRangeInput>& ranges,
+                         bool allowBcr2) {
     const std::string codeRangesSymbol = (entrySymbol == "bronze_main")
                                              ? "bronze_object_code_ranges"
                                              : (entrySymbol + "_code_ranges");
@@ -193,18 +195,73 @@ void emitPackedCodeTable(ObjectFile& obj, Section& roSec, int32_t roIdx,
     const uint32_t descCount = static_cast<uint32_t>(descs.codeSyms.size());
     const uint32_t inlCount = static_cast<uint32_t>(inlineFrames.size());
 
-    // Build bounds_blob (SoA: code_size[R], sm_chunk_idx[R], sm_fn_idx[R]).
+    // Try BCR2: single `.text` base pointer + modular u32 delta offsets.
+    bool useBcr2 = false;
+    std::string baseSym;
+    std::vector<uint32_t> codeOffs;
+    std::vector<uint32_t> descCodeOffs;
+    if (allowBcr2) {
+        std::unordered_map<std::string_view, const brass::object::ObjectSymbol*> symMap;
+        symMap.reserve(obj.symbols.size());
+        for (const auto& s : obj.symbols) {
+            if (s.section_index >= 0 && !s.name.empty()) symMap.emplace(s.name, &s);
+        }
+        int32_t textSecIdx = -1;
+        uint64_t baseOff = std::numeric_limits<uint64_t>::max();
+        bool ok = true;
+        auto consider = [&](const std::string& name) -> const brass::object::ObjectSymbol* {
+            if (name.empty()) return nullptr;
+            auto it = symMap.find(name);
+            if (it == symMap.end()) { ok = false; return nullptr; }
+            const auto* s = it->second;
+            if (s->section_index < 0) { ok = false; return nullptr; }
+            if (textSecIdx < 0) textSecIdx = s->section_index;
+            else if (s->section_index != textSecIdx) { ok = false; return nullptr; }
+            if (s->value < baseOff) { baseOff = s->value; baseSym = s->name; }
+            return s;
+        };
+        std::vector<const brass::object::ObjectSymbol*> rangeSyms(rangeCount, nullptr);
+        std::vector<const brass::object::ObjectSymbol*> descSyms(descCount, nullptr);
+        for (uint32_t i = 0; i < rangeCount && ok; ++i) rangeSyms[i] = consider(ranges[i].codeSym);
+        for (uint32_t i = 0; i < descCount && ok; ++i) descSyms[i] = consider(descs.codeSyms[i]);
+        if (ok && !baseSym.empty() && textSecIdx >= 0) {
+            codeOffs.assign(rangeCount, UINT32_MAX);
+            descCodeOffs.assign(descCount, UINT32_MAX);
+            for (uint32_t i = 0; i < rangeCount && ok; ++i) {
+                if (!rangeSyms[i]) continue;
+                const uint64_t rel = rangeSyms[i]->value - baseOff;
+                if (rel >= UINT32_MAX) { ok = false; break; }
+                codeOffs[i] = static_cast<uint32_t>(rel);
+            }
+            for (uint32_t i = 0; i < descCount && ok; ++i) {
+                if (!descSyms[i]) continue;
+                const uint64_t rel = descSyms[i]->value - baseOff;
+                if (rel >= UINT32_MAX) { ok = false; break; }
+                descCodeOffs[i] = static_cast<uint32_t>(rel);
+            }
+            useBcr2 = ok;
+        }
+    }
+
+    // Build bounds_blob (SoA: [BCR2: code_off_delta[R]], code_size[R], sm_chunk_idx[R], sm_fn_idx[R]).
     std::vector<uint8_t> boundsRaw;
-    boundsRaw.reserve(static_cast<size_t>(rangeCount) * 12u);
+    boundsRaw.reserve(static_cast<size_t>(rangeCount) * (useBcr2 ? 16u : 12u));
+    if (useBcr2) {
+        uint32_t prev = 0;
+        for (uint32_t off : codeOffs) {
+            appendU32Le(boundsRaw, static_cast<uint32_t>(off - prev));
+            prev = off;
+        }
+    }
     for (const auto& r : ranges) appendU32Le(boundsRaw, r.codeSize);
     for (const auto& r : ranges) appendU32Le(boundsRaw, r.smChunkIdx);
     for (const auto& r : ranges) appendU32Le(boundsRaw, r.smFnIdx);
     const MaybeCompressed boundsBlob = deflateIfSmaller(std::move(boundsRaw));
 
-    // Build debug_blob (SoA: header, name_pool, descs, inline_frames, range debug).
+    // Build debug_blob (SoA: header, name_pool, descs, [BCR2: desc_code_off_delta], inline_frames, range debug).
     std::vector<uint8_t> debugRaw;
     const size_t estDebug = 8u + descs.namePool.size() +
-                            static_cast<size_t>(descCount) * 20u +
+                            static_cast<size_t>(descCount) * (useBcr2 ? 24u : 20u) +
                             static_cast<size_t>(inlCount) * 20u +
                             static_cast<size_t>(rangeCount) * 24u;
     debugRaw.reserve(estDebug);
@@ -218,6 +275,13 @@ void emitPackedCodeTable(ObjectFile& obj, Section& roSec, int32_t roIdx,
     for (uint32_t v : descs.defLine) appendU32Le(debugRaw, v);
     for (uint32_t v : descs.defCol) appendU32Le(debugRaw, v);
     for (uint32_t v : descs.flags) appendU32Le(debugRaw, v);
+    if (useBcr2) {
+        uint32_t prev = 0;
+        for (uint32_t off : descCodeOffs) {
+            appendU32Le(debugRaw, static_cast<uint32_t>(off - prev));
+            prev = off;
+        }
+    }
     for (const auto& f : inlineFrames) appendU32Le(debugRaw, f.descIdx);
     for (const auto& f : inlineFrames) appendU32Le(debugRaw, f.line);
     for (const auto& f : inlineFrames) appendU32Le(debugRaw, f.col);
@@ -231,14 +295,19 @@ void emitPackedCodeTable(ObjectFile& obj, Section& roSec, int32_t roIdx,
     for (const auto& r : ranges) appendU32Le(debugRaw, r.flags);
     const MaybeCompressed debugBlob = deflateIfSmaller(std::move(debugRaw));
 
-    std::vector<std::string> codeAddrs;
-    codeAddrs.reserve(rangeCount);
-    for (const auto& r : ranges) codeAddrs.push_back(r.codeSym);
-
-    const std::string codeAddrsSym = emitPtrArray(
-        obj, roSec, roIdx, moduleSymbolName(entrySymbol, "__bronze_packed_code_addrs"), codeAddrs);
-    const std::string descCodesSym = emitPtrArray(
-        obj, roSec, roIdx, moduleSymbolName(entrySymbol, "__bronze_packed_desc_codes"), descs.codeSyms);
+    std::string codeAddrsSym;
+    std::string descCodesSym;
+    if (useBcr2) {
+        codeAddrsSym = baseSym;
+    } else {
+        std::vector<std::string> codeAddrs;
+        codeAddrs.reserve(rangeCount);
+        for (const auto& r : ranges) codeAddrs.push_back(r.codeSym);
+        codeAddrsSym = emitPtrArray(
+            obj, roSec, roIdx, moduleSymbolName(entrySymbol, "__bronze_packed_code_addrs"), codeAddrs);
+        descCodesSym = emitPtrArray(
+            obj, roSec, roIdx, moduleSymbolName(entrySymbol, "__bronze_packed_desc_codes"), descs.codeSyms);
+    }
     const std::string pcChunksSym = emitPtrArray(
         obj, roSec, roIdx, moduleSymbolName(entrySymbol, "__bronze_pc_chunks"), pcChunks.chunkSyms);
     const std::string smChunksSym = emitPtrArray(
@@ -255,8 +324,8 @@ void emitPackedCodeTable(ObjectFile& obj, Section& roSec, int32_t roIdx,
 
     roSec.align_to(8);
     const size_t tableOff = roSec.data.size();
-    roSec.emit32(BRONZE_PACKED_CODE_TABLE_MAGIC);
-    roSec.emit32(BRONZE_PACKED_CODE_TABLE_VER);
+    roSec.emit32(useBcr2 ? BRONZE_PACKED_CODE_TABLE_MAGIC_V2 : BRONZE_PACKED_CODE_TABLE_MAGIC);
+    roSec.emit32(useBcr2 ? BRONZE_PACKED_CODE_TABLE_VER_V2 : BRONZE_PACKED_CODE_TABLE_VER);
     roSec.emit32(rangeCount);
     roSec.emit32(descCount);
     roSec.emit32(fileCount);
@@ -268,7 +337,7 @@ void emitPackedCodeTable(ObjectFile& obj, Section& roSec, int32_t roIdx,
     roSec.emit32(debugBlob.compSize);
     roSec.emit32(0);  // reserved
     emitPtr(roSec, codeAddrsSym);
-    emitPtr(roSec, descCodesSym);
+    emitPtr(roSec, useBcr2 ? std::string{} : descCodesSym);
     emitPtr(roSec, fileCount > 0 ? filesSym : std::string{});
     emitPtr(roSec, pcChunksSym);
     emitPtr(roSec, smChunksSym);

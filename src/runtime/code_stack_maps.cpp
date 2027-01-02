@@ -70,7 +70,7 @@ void registerCodeStackMaps(const void* ranges, uint32_t count) {
         for (uint32_t i = 0; i < tbl->range_count; ++i) {
             const uint32_t smCi = bounds.smChunkIdx[i];
             if (smCi == UINT32_MAX || smCi >= tbl->sm_chunk_count) continue;
-            const void* codeStart = tbl->code_addrs[i];
+            const void* codeStart = bounds.codeAddr[i];
             const uint8_t* chunk = tbl->sm_chunks[smCi];
             if (!codeStart || !chunk) continue;
             const auto start = reinterpret_cast<uintptr_t>(codeStart);
