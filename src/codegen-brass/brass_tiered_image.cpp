@@ -86,7 +86,15 @@ public:
         for (size_t guard = 0; sid != 0 && guard <= debug_.inlined_scope_count(); ++guard) {
             const brass::InlinedScope* scope = debug_.get_inlined_scope(sid);
             if (!scope) return 0;
-            if (const bronze_fn_desc* callee = image_.descriptorOf(scope->callee_name)) return frameFor(sid, *scope, callee);
+            if (const bronze_fn_desc* callee = image_.descriptorOf(scope->callee_name)) {
+                // An OSR body inlined into its own entry stub has no valid
+                // callsite and shares `desc_`; keep the line under `desc_`
+                // instead of emitting a duplicate `fn -> fn` frame.
+                if (scope->parent_inlined_at_id == 0 && scope->callsite_loc.line == 0 && callee == &desc_) {
+                    return 0;
+                }
+                return frameFor(sid, *scope, callee);
+            }
             loc = scope->callsite_loc;
             sid = scope->parent_inlined_at_id;
         }
@@ -371,6 +379,11 @@ bool TieredProgramImage::lookupFnSource(const void* code, std::string_view& outF
 }
 
 const bronze_fn_desc* TieredProgramImage::descriptorOf(std::string_view mirName) const {
+    if (const size_t osr = mirName.rfind(".osr"); osr != std::string_view::npos && osr > 0 && osr + 4 < mirName.size()) {
+        bool digits = true;
+        for (size_t i = osr + 4; i < mirName.size(); ++i) digits = digits && mirName[i] >= '0' && mirName[i] <= '9';
+        if (digits) mirName = mirName.substr(0, osr);
+    }
     constexpr std::string_view kTwinSuffix = "__twin";
     if (mirName.size() > kTwinSuffix.size() &&
         mirName.compare(mirName.size() - kTwinSuffix.size(), kTwinSuffix.size(), kTwinSuffix) == 0) {
@@ -459,6 +472,7 @@ void TieredProgramImage::expandInlined(const brass::DebugLoc& at, const brass::D
         const brass::InlinedScope* scope = debug.get_inlined_scope(sid);
         if (!scope) break;
         if (const bronze_fn_desc* callee = descriptorOf(scope->callee_name)) {
+            if (scope->parent_inlined_at_id == 0 && scope->callsite_loc.line == 0 && callee == &desc) break;
             out.push_back(JsFrame{callee, translate(loc, *callee)});
         }
         loc = scope->callsite_loc;

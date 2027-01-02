@@ -43,13 +43,16 @@ namespace {
 // edges: a value converted for two edges is converted once.
 class EdgeConversions {
 public:
-    EdgeConversions(il::Function& fn, BlockId from) : fn_(fn), span_(fn.blocks[from].instructions.back().span) {}
+    EdgeConversions(il::Function& fn, BlockId from)
+        : fn_(fn),
+          span_(fn.blocks[from].instructions.back().span),
+          inlineScope_(fn.blocks[from].instructions.back().inlineScope) {}
 
     ValueId toF64(ValueId x) {
         for (const auto& [from, to] : f64_) {
             if (from == x) return to;
         }
-        il::Instruction conv = makeI32ToF64(fn_, x, span_);
+        il::Instruction conv = makeI32ToF64(fn_, x, span_, inlineScope_);
         const ValueId v = conv.result;
         f64_.emplace_back(x, v);
         made_.push_back(std::move(conv));
@@ -67,6 +70,7 @@ public:
         conv.result = newValue(fn_);
         conv.operands = {x};
         conv.span = span_;
+        conv.inlineScope = inlineScope_;
         const ValueId v = conv.result;
         i32_.emplace_back(x, v);
         made_.push_back(std::move(conv));
@@ -77,7 +81,7 @@ public:
         for (const auto& [value, id] : consts_) {
             if (value == c) return id;
         }
-        il::Instruction k = makeConstI32(fn_, c, span_);
+        il::Instruction k = makeConstI32(fn_, c, span_, inlineScope_);
         const ValueId v = k.result;
         consts_.emplace_back(c, v);
         made_.push_back(std::move(k));
@@ -94,6 +98,7 @@ public:
         unbox.result = newValue(fn_);
         unbox.operands = {x};
         unbox.span = span_;
+        unbox.inlineScope = inlineScope_;
         const ValueId v = unbox.result;
         unboxF64_.emplace_back(x, v);
         made_.push_back(std::move(unbox));
@@ -105,6 +110,7 @@ public:
 private:
     il::Function& fn_;
     Span span_;
+    uint32_t inlineScope_ = 0;
     std::vector<std::pair<ValueId, ValueId>> f64_;
     std::vector<std::pair<ValueId, ValueId>> i32_;
     std::vector<std::pair<ValueId, ValueId>> unboxF64_;
@@ -161,6 +167,7 @@ void PlanApplier::boxAtBlockTops() {
         il::Block& block = fn_.blocks[b];
         assert(!block.instructions.empty());
         const Span span = block.instructions.front().span;
+        const uint32_t inlineScope = block.instructions.front().inlineScope;
         std::vector<il::Instruction> boxes;
         for (; k < plan_.size() && plan_[k].block == b; ++k) {
             const ParamPlan& p = plan_[k];
@@ -173,6 +180,7 @@ void PlanApplier::boxAtBlockTops() {
             box.result = boxed[k];
             box.operands = {p.id};
             box.span = span;
+            box.inlineScope = inlineScope;
             boxes.push_back(std::move(box));
         }
         block.instructions.insert(block.instructions.begin(), std::make_move_iterator(boxes.begin()),

@@ -104,6 +104,7 @@ bool truthyBlockParams(PhaseContext& ctx) {
                 test.operands = {arg};
                 test.result = newValue(fn);
                 test.span = fn.blocks[e.from].instructions.back().span;
+                test.inlineScope = fn.blocks[e.from].instructions.back().inlineScope;
                 arg = test.result;
                 edits.insertBefore(e.from, fn.blocks[e.from].instructions.size() - 1, std::move(test));
             }

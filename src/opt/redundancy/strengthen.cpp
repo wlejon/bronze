@@ -102,6 +102,7 @@ bool runGuardStrengthening(JobContext& ctx) {
         number.operands = {x};
         number.result = newValue(fn);
         number.span = test->span;
+        number.inlineScope = test->inlineScope;
         term.operands[0] = number.result;
         std::swap(term.target, term.elseTarget);
         block.instructions.insert(block.instructions.end() - 1, std::move(number));

@@ -48,7 +48,7 @@ std::optional<Int32Source> exactInt32(const il::Function& fn, const DefUse& defs
     return std::nullopt;
 }
 
-il::Instruction makeBox(il::Function& fn, ValueId x, Type type, const Span& span) {
+il::Instruction makeBox(il::Function& fn, ValueId x, Type type, const Span& span, uint32_t inlineScope) {
     il::Instruction inst;
     inst.op = Op::Box;
     inst.type = Type::Dynamic;
@@ -56,26 +56,29 @@ il::Instruction makeBox(il::Function& fn, ValueId x, Type type, const Span& span
     inst.result = newValue(fn);
     inst.operands = {x};
     inst.span = span;
+    inst.inlineScope = inlineScope;
     return inst;
 }
 
-il::Instruction makeI32ToF64(il::Function& fn, ValueId x, const Span& span) {
+il::Instruction makeI32ToF64(il::Function& fn, ValueId x, const Span& span, uint32_t inlineScope) {
     il::Instruction inst;
     inst.op = Op::I32ToF64;
     inst.type = Type::F64;
     inst.result = newValue(fn);
     inst.operands = {x};
     inst.span = span;
+    inst.inlineScope = inlineScope;
     return inst;
 }
 
-il::Instruction makeConstI32(il::Function& fn, int32_t value, const Span& span) {
+il::Instruction makeConstI32(il::Function& fn, int32_t value, const Span& span, uint32_t inlineScope) {
     il::Instruction inst;
     inst.op = Op::ConstI32;
     inst.type = Type::I32;
     inst.result = newValue(fn);
     inst.immI32 = value;
     inst.span = span;
+    inst.inlineScope = inlineScope;
     return inst;
 }
 
@@ -87,6 +90,7 @@ void rewriteInPlace(il::Instruction& inst, Op op, std::vector<ValueId> operands,
     out.operands = std::move(operands);
     out.boxType = boxType;
     out.span = inst.span;
+    out.inlineScope = inst.inlineScope;
     inst = std::move(out);
 }
 

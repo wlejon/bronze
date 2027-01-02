@@ -647,10 +647,12 @@ bool elideUnescapedLiteralShapeGuards(const il::Module& module, il::Function& fn
         assert(term.op == Op::Branch);
         il::BlockTarget chosen = f.takeThen ? std::move(term.target) : std::move(term.elseTarget);
         const Span span = term.span;
+        const uint32_t inlineScope = term.inlineScope;
         term = il::Instruction{};
         term.op = Op::Jump;
         term.target = std::move(chosen);
         term.span = span;
+        term.inlineScope = inlineScope;
     }
     removeUnreachableBlocks(fn);
     removeDeadInstructions(fn);

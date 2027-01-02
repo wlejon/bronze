@@ -114,6 +114,7 @@ bool wrapInt32Params(PhaseContext& ctx) {
             conv.type = Type::I32;
             conv.result = newValue(fn);
             conv.span = insts.back().span;
+            conv.inlineScope = insts.back().inlineScope;
             if (from != nullptr && from->op == Op::UShr) {
                 conv.op = Op::UShr;
                 conv.operands = from->operands;

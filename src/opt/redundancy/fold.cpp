@@ -451,6 +451,7 @@ void rewriteAsConstant(il::Instruction& inst, Op op, Type type) {
     c.type = type;
     c.result = inst.result;
     c.span = inst.span;
+    c.inlineScope = inst.inlineScope;
     inst = std::move(c);
 }
 

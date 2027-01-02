@@ -228,6 +228,7 @@ bool runPinnedMathLowering(JobContext& ctx) {
                         conv.result = newValue(ctx.fn);
                         conv.operands = {a};
                         conv.span = inst.span;
+                        conv.inlineScope = inst.inlineScope;
                         a = conv.result;
                         out.push_back(std::move(conv));
                     }
@@ -239,6 +240,7 @@ bool runPinnedMathLowering(JobContext& ctx) {
                         conv.result = newValue(ctx.fn);
                         conv.operands = {a};
                         conv.span = inst.span;
+                        conv.inlineScope = inst.inlineScope;
                         a = conv.result;
                         out.push_back(std::move(conv));
                     } else if (aty == il::Type::Dynamic) {
@@ -248,6 +250,7 @@ bool runPinnedMathLowering(JobContext& ctx) {
                         unb.result = newValue(ctx.fn);
                         unb.operands = {a};
                         unb.span = inst.span;
+                        unb.inlineScope = inst.inlineScope;
                         a = unb.result;
                         out.push_back(std::move(unb));
                     }
@@ -263,6 +266,7 @@ bool runPinnedMathLowering(JobContext& ctx) {
             mf.result = newValue(ctx.fn);
             mf.operands = std::move(mathArgs);
             mf.span = inst.span;
+            mf.inlineScope = inst.inlineScope;
             const il::ValueId mfRes = mf.result;
             out.push_back(std::move(mf));
 
@@ -274,6 +278,7 @@ bool runPinnedMathLowering(JobContext& ctx) {
                 bx.result = inst.result;
                 bx.operands = {mfRes};
                 bx.span = inst.span;
+                bx.inlineScope = inst.inlineScope;
                 out.push_back(std::move(bx));
             }
         }

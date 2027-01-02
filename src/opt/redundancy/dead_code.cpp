@@ -588,6 +588,7 @@ bool optimizeStringCompareChains(JobContext& ctx) {
         il::ValueId subject;
         il::ValueId result;
         Span span;
+        uint32_t inlineScope = 0;
     };
     struct PendingRewrite {
         BlockId block;
@@ -635,8 +636,8 @@ bool optimizeStringCompareChains(JobContext& ctx) {
             const BlockId headBlock = sites[rootIdx].block;
             const size_t firstIdx = sites[rootIdx].instIdx;
             const il::ValueId probeId = newValue(fn);
-            probes.push_back(PendingProbe{headBlock, firstIdx, subj, probeId,
-                                          fn.blocks[headBlock].instructions[firstIdx].span});
+            const il::Instruction& headInst = fn.blocks[headBlock].instructions[firstIdx];
+            probes.push_back(PendingProbe{headBlock, firstIdx, subj, probeId, headInst.span, headInst.inlineScope});
             for (size_t k : members) {
                 rewrites.push_back(PendingRewrite{sites[k].block, sites[k].instIdx, sites[k].subjectSlot, probeId});
             }
@@ -662,6 +663,7 @@ bool optimizeStringCompareChains(JobContext& ctx) {
         probe.result = p.result;
         probe.operands = {p.subject};
         probe.span = p.span;
+        probe.inlineScope = p.inlineScope;
         auto& insts = fn.blocks[p.block].instructions;
         insts.insert(insts.begin() + static_cast<std::ptrdiff_t>(p.beforeIdx), std::move(probe));
     }

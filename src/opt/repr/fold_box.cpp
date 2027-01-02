@@ -235,9 +235,10 @@ bool BoxFolder::foldMethodApplyArrayLiteral(BlockId b, size_t i) {
     cF64.result = newValue(fn_);
     cF64.immF64 = static_cast<double>(arr->operands.size());
     cF64.span = inst.span;
+    cF64.inlineScope = inst.inlineScope;
     const ValueId cntF64 = cF64.result;
     edits_.insertBefore(b, i, std::move(cF64));
-    il::Instruction cBox = makeBox(fn_, cntF64, Type::F64, inst.span);
+    il::Instruction cBox = makeBox(fn_, cntF64, Type::F64, inst.span, inst.inlineScope);
     const ValueId cntBox = cBox.result;
     edits_.insertBefore(b, i, std::move(cBox));
 
@@ -351,6 +352,7 @@ void BoxFolder::visit(BlockId b, size_t i) {
                 ushrI32.result = narrow;
                 ushrI32.operands = inst.operands;
                 ushrI32.span = inst.span;
+                ushrI32.inlineScope = inst.inlineScope;
                 edits_.insertBefore(b, i, std::move(ushrI32));
                 rewriteInPlace(inst, Op::I32ToF64, {narrow});
                 ++ctx_.stats.conversionsFolded;
@@ -432,7 +434,7 @@ void BoxFolder::visit(BlockId b, size_t i) {
                     if (k->isConst) {
                         redundancy::makeBoolConstant(inst, k->constant != 0);
                     } else {
-                        il::Instruction zero = makeConstI32(fn_, 0, inst.span);
+                        il::Instruction zero = makeConstI32(fn_, 0, inst.span, inst.inlineScope);
                         const ValueId z = zero.result;
                         edits_.insertBefore(b, i, std::move(zero));
                         rewriteInPlace(inst, Op::CmpNe, {k->value, z});
@@ -463,7 +465,7 @@ void BoxFolder::visit(BlockId b, size_t i) {
                     if (!k->isConst) {
                         inst.operands[1] = resolve(k->value);
                     } else {
-                        il::Instruction c = makeConstI32(fn_, k->constant, inst.span);
+                        il::Instruction c = makeConstI32(fn_, k->constant, inst.span, inst.inlineScope);
                         const ValueId cid = c.result;
                         edits_.insertBefore(b, i, std::move(c));
                         inst.operands[1] = cid;
@@ -482,6 +484,7 @@ void BoxFolder::visit(BlockId b, size_t i) {
                 ccaI32.result = narrow;
                 ccaI32.operands = inst.operands;
                 ccaI32.span = inst.span;
+                ccaI32.inlineScope = inst.inlineScope;
                 edits_.insertBefore(b, i, std::move(ccaI32));
                 rewriteInPlace(inst, Op::I32ToF64, {narrow});
                 ++ctx_.stats.conversionsFolded;
@@ -586,7 +589,7 @@ bool BoxFolder::foldCheckedUnbox(BlockId b, size_t i, const BoxSource& s) {
                 return true;
             }
             if (s.type == Type::I32) {
-                il::Instruction zero = makeConstI32(fn_, 0, inst.span);
+                il::Instruction zero = makeConstI32(fn_, 0, inst.span, inst.inlineScope);
                 const ValueId z = zero.result;
                 edits_.insertBefore(b, i, std::move(zero));
                 rewriteInPlace(inst, Op::CmpNe, {s.value, z});
@@ -620,7 +623,8 @@ bool BoxFolder::foldToInt32(BlockId b, size_t i, const BoxSource& s) {
 ValueId BoxFolder::asF64(BlockId b, size_t i, const BoxSource& s) {
     if (s.type == Type::F64) return s.value;
     assert(s.type == Type::I32);
-    il::Instruction conv = makeI32ToF64(fn_, s.value, fn_.blocks[b].instructions[i].span);
+    const il::Instruction& site = fn_.blocks[b].instructions[i];
+    il::Instruction conv = makeI32ToF64(fn_, s.value, site.span, site.inlineScope);
     const ValueId v = conv.result;
     edits_.insertBefore(b, i, std::move(conv));
     return v;
@@ -634,7 +638,8 @@ ValueId BoxFolder::asExactInt32(BlockId b, size_t i, const BoxSource& s, bool& i
     if (!k) return kNoValue;
     if (!k->isConst) return k->value;
     isConst = true;
-    il::Instruction c = makeConstI32(fn_, k->constant, fn_.blocks[b].instructions[i].span);
+    const il::Instruction& site = fn_.blocks[b].instructions[i];
+    il::Instruction c = makeConstI32(fn_, k->constant, site.span, site.inlineScope);
     const ValueId v = c.result;
     edits_.insertBefore(b, i, std::move(c));
     return v;
@@ -656,8 +661,9 @@ bool BoxFolder::foldUint32LoadToInt32(ValueId f64Load) {
     rawLoad.operands = {resolve(d->operands[0]), resolve(d->operands[1])};
     rawLoad.immI32 = BRONZE_ABI_TA_KIND_INT32;
     rawLoad.span = d->span;
+    rawLoad.inlineScope = d->inlineScope;
 
-    il::Instruction zero = makeConstI32(fn_, 0, d->span);
+    il::Instruction zero = makeConstI32(fn_, 0, d->span, d->inlineScope);
     const ValueId zeroVal = zero.result;
 
     edits_.insertBefore(site.block, site.index, std::move(rawLoad));
@@ -763,7 +769,8 @@ bool BoxFolder::narrowCompare(BlockId b, size_t i) {
             xs[k] = sides[k]->value;
             continue;
         }
-        il::Instruction c = makeConstI32(fn_, sides[k]->constant, fn_.blocks[b].instructions[i].span);
+        const il::Instruction& at = fn_.blocks[b].instructions[i];
+        il::Instruction c = makeConstI32(fn_, sides[k]->constant, at.span, at.inlineScope);
         xs[k] = c.result;
         edits_.insertBefore(b, i, std::move(c));
     }

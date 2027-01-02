@@ -38,9 +38,9 @@ std::optional<Int32Source> exactInt32(const il::Function& fn, const DefUse& defs
 std::optional<double> constF64(const il::Function& fn, const DefUse& defs, ValueId v);
 
 // New instructions, each with a fresh result of `fn`.
-il::Instruction makeBox(il::Function& fn, ValueId x, il::Type type, const Span& span);
-il::Instruction makeI32ToF64(il::Function& fn, ValueId x, const Span& span);
-il::Instruction makeConstI32(il::Function& fn, int32_t value, const Span& span);
+il::Instruction makeBox(il::Function& fn, ValueId x, il::Type type, const Span& span, uint32_t inlineScope = 0);
+il::Instruction makeI32ToF64(il::Function& fn, ValueId x, const Span& span, uint32_t inlineScope = 0);
+il::Instruction makeConstI32(il::Function& fn, int32_t value, const Span& span, uint32_t inlineScope = 0);
 
 // Rewrites `inst` in place into `op` over `operands`, keeping its result id,
 // result type and span, and dropping every immediate. `boxType` is the

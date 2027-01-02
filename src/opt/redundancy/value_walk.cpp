@@ -896,6 +896,7 @@ bool ValueWalk::apply() {
         il::Instruction jump;
         jump.op = Op::Jump;
         jump.span = term.span;
+        jump.inlineScope = term.inlineScope;
         jump.target = taken ? std::move(term.target) : std::move(term.elseTarget);
         term = std::move(jump);
         ++ctx_.stats.branchesFolded;

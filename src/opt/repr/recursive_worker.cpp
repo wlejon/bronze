@@ -71,6 +71,7 @@ void rewriteCallsToWorker(il::Function& fn, uint32_t oldCallee, uint32_t newCall
                 continue;
             }
             const Span span = inst.span;
+            const uint32_t inlineScope = inst.inlineScope;
             for (size_t p = 0; p < paramTypes.size(); ++p) {
                 if (paramTypes[p] == Type::Dynamic) continue;
                 const ValueId arg = inst.operands[p];
@@ -85,6 +86,7 @@ void rewriteCallsToWorker(il::Function& fn, uint32_t oldCallee, uint32_t newCall
                     cvt.result = f;
                     cvt.operands = {unboxed};
                     cvt.span = span;
+                    cvt.inlineScope = inlineScope;
                     out.push_back(std::move(cvt));
                     unboxed = f;
                 }
@@ -105,6 +107,7 @@ void rewriteCallsToWorker(il::Function& fn, uint32_t oldCallee, uint32_t newCall
                 box.result = origRes;
                 box.operands = {unboxedRes};
                 box.span = span;
+                box.inlineScope = inlineScope;
                 out.push_back(std::move(box));
             } else {
                 if (wrapReturn) inst.type = workerRetType;
@@ -167,6 +170,7 @@ bool tryUnboxWorkerReturn(il::Module& module, uint32_t wIdx, const RedundancyOpt
                     cvt.result = f;
                     cvt.operands = {val};
                     cvt.span = inst.span;
+                    cvt.inlineScope = inst.inlineScope;
                     out.push_back(std::move(cvt));
                     val = f;
                 }
@@ -179,6 +183,7 @@ bool tryUnboxWorkerReturn(il::Module& module, uint32_t wIdx, const RedundancyOpt
                     const ValueId origRes = inst.result;
                     const ValueId unboxedRes = newValue(w);
                     const Span span = inst.span;
+                    const uint32_t inlineScope = inst.inlineScope;
                     inst.result = unboxedRes;
                     inst.type = retType;
                     out.push_back(std::move(inst));
@@ -190,6 +195,7 @@ bool tryUnboxWorkerReturn(il::Module& module, uint32_t wIdx, const RedundancyOpt
                     box.result = origRes;
                     box.operands = {unboxedRes};
                     box.span = span;
+                    box.inlineScope = inlineScope;
                     out.push_back(std::move(box));
                     continue;
                 }

@@ -111,7 +111,8 @@ ValueId emitModularI32(il::Function& fn, const DefUse& defs, BlockId block, uint
     if (d->op == Op::I32ToF64) {
         out = d->operands[0];
     } else if (d->op == Op::ConstF64) {
-        il::Instruction c = makeConstI32(fn, static_cast<int32_t>(static_cast<int64_t>(d->immF64)), d->span);
+        il::Instruction c = makeConstI32(fn, static_cast<int32_t>(static_cast<int64_t>(d->immF64)),
+                                         d->span, d->inlineScope);
         out = c.result;
         edits.insertBefore(block, beforeIdx, std::move(c));
     } else if (d->op == Op::UShr) {
@@ -122,6 +123,7 @@ ValueId emitModularI32(il::Function& fn, const DefUse& defs, BlockId block, uint
         inst.result = out;
         inst.operands = d->operands;
         inst.span = d->span;
+        inst.inlineScope = d->inlineScope;
         edits.insertBefore(block, beforeIdx, std::move(inst));
     } else if (isIntegerTypedLoad(*d)) {
         out = newValue(fn);
@@ -140,6 +142,7 @@ ValueId emitModularI32(il::Function& fn, const DefUse& defs, BlockId block, uint
             inst.operands = {v};
         }
         inst.span = d->span;
+        inst.inlineScope = d->inlineScope;
         edits.insertBefore(block, beforeIdx, std::move(inst));
     } else if (d->op == Op::Neg) {
         const ValueId operand = emitModularI32(fn, defs, block, beforeIdx, d->operands[0], edits, memo);
@@ -150,6 +153,7 @@ ValueId emitModularI32(il::Function& fn, const DefUse& defs, BlockId block, uint
         inst.result = out;
         inst.operands = {operand};
         inst.span = d->span;
+        inst.inlineScope = d->inlineScope;
         edits.insertBefore(block, beforeIdx, std::move(inst));
     } else {
         const ValueId lhs = emitModularI32(fn, defs, block, beforeIdx, d->operands[0], edits, memo);
@@ -161,6 +165,7 @@ ValueId emitModularI32(il::Function& fn, const DefUse& defs, BlockId block, uint
         inst.result = out;
         inst.operands = {lhs, rhs};
         inst.span = d->span;
+        inst.inlineScope = d->inlineScope;
         edits.insertBefore(block, beforeIdx, std::move(inst));
     }
     memo.emplace(v, out);
