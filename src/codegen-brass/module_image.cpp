@@ -1,7 +1,9 @@
 #include "codegen-brass/module_image.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
+#include <string_view>
 #include <system_error>
 #include <unordered_set>
 
@@ -160,6 +162,8 @@ bool buildLinkerOptions(const brass::object::ObjectFile& obj, const std::string&
     options.module_name = fs::path(outputPath).filename().string();
     options.soname = options.module_name;
     options.export_all_functions = false;
+    const char* keepLocal = std::getenv("BRONZE_KEEP_LOCAL_SYMBOLS");
+    options.strip_local_symbols = !(keepLocal != nullptr && std::string_view(keepLocal) == "1");
     options.explicit_exports = moduleExports(obj, entry);
     options.macho_build_version = machoVersion;
     if (!runtimeImports.empty()) options.imports.push_back({names.runtimeImport, runtimeImports});
