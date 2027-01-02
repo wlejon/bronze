@@ -310,6 +310,8 @@ private:
     // ones, and one's body.
     void declare_shared_ops(Module& mod);
     bool build_shared_body(Function& fn, SharedOp op);
+    // Returns per-block loop class: 0 = not in a loop, 1 = in a large loop
+    // SCC (outline with SharedOps), 2 = in a small loop SCC (keep inline).
     std::vector<uint8_t> compute_blocks_in_loop(const BronzeFunction& fn_ast) const;
     // The address of slow-site word `index`, a shared operation's its own.
     // `armed` tells the harvest that the word is counted.

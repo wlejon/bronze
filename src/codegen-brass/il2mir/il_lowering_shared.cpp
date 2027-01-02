@@ -407,6 +407,16 @@ std::vector<uint8_t> IlLowering::compute_blocks_in_loop(const BronzeFunction& fn
         }
     }
 
+    constexpr size_t kDefaultMaxInlineLoopInsts = 200;
+    static const size_t max_inline_loop_insts = []() -> size_t {
+        const char* env = std::getenv("BRONZE_AOT_INLINE_LOOP_MAX");
+        if (env != nullptr && env[0] != '\0' && env[0] != '-') {
+            char* end = nullptr;
+            const unsigned long long val = std::strtoull(env, &end, 10);
+            if (end != env && *end == '\0') return static_cast<size_t>(val);
+        }
+        return kDefaultMaxInlineLoopInsts;
+    }();
     constexpr size_t kUnvisited = SIZE_MAX;
     std::vector<size_t> disc(n, kUnvisited), low(n, 0), scc_stack;
     std::vector<uint8_t> on_stack(n, 0);
@@ -451,7 +461,12 @@ std::vector<uint8_t> IlLowering::compute_blocks_in_loop(const BronzeFunction& fn
                     }
                 }
                 if (cyclic) {
-                    for (size_t k = begin; k < scc_stack.size(); ++k) in_loop[scc_stack[k]] = 1;
+                    size_t scc_insts = 0;
+                    for (size_t k = begin; k < scc_stack.size(); ++k) {
+                        scc_insts += fn_ast.blocks[scc_stack[k]].instructions.size();
+                    }
+                    const uint8_t cls = (scc_insts >= max_inline_loop_insts) ? 1 : 2;
+                    for (size_t k = begin; k < scc_stack.size(); ++k) in_loop[scc_stack[k]] = cls;
                 }
                 scc_stack.resize(begin);
             }

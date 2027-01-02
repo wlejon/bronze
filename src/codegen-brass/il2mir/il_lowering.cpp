@@ -780,7 +780,7 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
         } shared_guard{*this, use_shared_ops_};
         if (aot_shared_eligible) {
             const size_t blk_idx = static_cast<size_t>(blk_ptr - fn_ast.blocks.data());
-            use_shared_ops_ = (blk_idx < aot_in_loop.size() && aot_in_loop[blk_idx] == 0);
+            use_shared_ops_ = (blk_idx < aot_in_loop.size() && aot_in_loop[blk_idx] != 2);
         }
         b.position_at_end(bb);
         // The loop count of a build made to be harvested, at each header.
