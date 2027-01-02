@@ -355,9 +355,18 @@ bool IlLowering::build_shared_body(Function& fn, SharedOp op) {
     return true;
 }
 
+bool IlLowering::aot_fast_compile_enabled() const {
+    static const bool enabled = [] {
+        const char* env = std::getenv("BRONZE_NO_AOT_FAST_COMPILE");
+        return !(env != nullptr && std::string_view(env) == "1");
+    }();
+    return enabled && !options_.lazy_bodies && !options_.in_process && !options_.cache_evidence &&
+           !options_.companion && !options_.skip_module_stubs;
+}
+
 bool IlLowering::aot_shared_eligible_for(const BronzeFunction& fn_ast) const {
     if (!aot_shares_operations() || fn_ast.is_specialized || fn_ast.is_hot || is_cold_function(fn_ast) ||
-        fn_ast.is_toplevel) {
+        (fn_ast.is_toplevel && fn_ast.name.rfind("main.seg", 0) != 0)) {
         return false;
     }
     constexpr size_t kAotSharedMinInsts = 64;
@@ -370,11 +379,7 @@ bool IlLowering::aot_shared_eligible_for(const BronzeFunction& fn_ast) const {
 }
 
 bool IlLowering::aot_shared_loop_free(const BronzeFunction& fn_ast) const {
-    static const bool enabled = [] {
-        const char* env = std::getenv("BRONZE_NO_AOT_FAST_COMPILE");
-        return !(env != nullptr && std::string_view(env) == "1");
-    }();
-    if (!enabled || !aot_shared_eligible_for(fn_ast)) return false;
+    if (!aot_fast_compile_enabled() || !aot_shared_eligible_for(fn_ast)) return false;
     const std::vector<uint8_t> in_loop = compute_blocks_in_loop(fn_ast);
     for (uint8_t f : in_loop) {
         if (f != 0) return false;

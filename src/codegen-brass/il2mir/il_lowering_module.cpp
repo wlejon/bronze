@@ -419,7 +419,7 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
                 Span<const Type>(wrapper_param_types.data(), wrapper_param_types.size()));
             wfn->set_allow_fp_reassociation(options_.allow_fp_reassociation);
             wfn->set_allow_tail_calls(true);
-            wfn->set_cold(mir_cold);
+            wfn->set_cold(mir_cold || aot_fast_compile_enabled());
         }
     }
 

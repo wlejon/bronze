@@ -108,6 +108,7 @@ public:
     // Whether the current site/block should emit calls to shared operations.
     bool use_shared_ops() const noexcept { return jit_shares_operations() || use_shared_ops_; }
     void set_use_shared_ops(bool on) noexcept { use_shared_ops_ = on; }
+    bool aot_fast_compile_enabled() const;
     bool aot_shared_eligible_for(const BronzeFunction& fn_ast) const;
     bool aot_shared_loop_free(const BronzeFunction& fn_ast) const;
     // Whether `fn_ast` should be lowered compactly and marked cold in MIR.

@@ -413,7 +413,7 @@ bool IlLowering::build_resume_twins(Module& mod) {
                              [&](size_t i) { ok[i] = brass::finish_resume_twin(drafts[i], &failed[i]) ? 1 : 0; });
     for (size_t i = 0; i < drafts.size(); ++i) {
         if (ok[i]) {
-            if (drafted_from[i]->is_cold()) drafts[i].twin->set_cold(true);
+            if (drafted_from[i]->is_cold() || aot_fast_compile_enabled()) drafts[i].twin->set_cold(true);
             continue;
         }
         has_error_ = true;

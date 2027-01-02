@@ -375,9 +375,15 @@ brass::object::FunctionPlacement buildFunctionPlacement(
     for (HotEntry& e : hotEntries) placement.hot.push_back(std::move(e.name));
 
     constexpr std::string_view kTwinSuffix = "__twin";
+    constexpr std::string_view kWrapperPrefix = "__wrapper_";
     for (const brass::Function* mirFn : mirMod.functions()) {
         if (!mirFn) continue;
         const std::string_view name = mirFn->name();
+        if (name.size() > kWrapperPrefix.size() && name.starts_with(kWrapperPrefix)) {
+            const std::string_view targetName = name.substr(kWrapperPrefix.size());
+            if (coldMirNames.count(targetName)) placement.cold.emplace_back(name);
+            continue;
+        }
         const bool isTwin = name.size() > kTwinSuffix.size() && name.ends_with(kTwinSuffix);
         if (mirFn->is_cold() || isTwin || coldMirNames.count(name)) {
             placement.cold.emplace_back(name);
