@@ -225,8 +225,18 @@ uint64_t withSite(Session& s, uint32_t sym, const CodeSite& site) {
     return withSite(sym, siteId(s, site.file ? site.file : site.desc ? site.desc->file : nullptr, site.line));
 }
 
+// A name as its source wrote it: the linker's `mod<digits>.` before a module's
+// own (link_internal.h) is no part of it, and no identifier holds a '.'.
+std::string asWritten(std::string_view name) {
+    size_t d = 3;
+    if (!name.starts_with("mod")) return std::string(name);
+    while (d < name.size() && name[d] >= '0' && name[d] <= '9') ++d;
+    if (d > 3 && d + 1 < name.size() && name[d] == '.') name.remove_prefix(d + 1);
+    return std::string(name);
+}
+
 void fillFromDesc(Sym& sym, const bronze_fn_desc* desc) {
-    if (desc->name && desc->name[0]) sym.name = desc->name;
+    if (desc->name && desc->name[0]) sym.name = asWritten(desc->name);
     if (desc->file && desc->file[0]) sym.file = desc->file;
     sym.line = desc->def_line;
 }
@@ -248,7 +258,7 @@ uint64_t symForPc(Session& s, uint64_t lookup) {
             sym.kind = SymKind::Jit;
             sym.tier = brass::debug::jit_tier_label(jit.tier);
             sym.module = "jit";
-            sym.name = jit.name.empty() ? "<anonymous>" : jit.name;
+            sym.name = jit.name.empty() ? "<anonymous>" : asWritten(jit.name);
             sym.mirName = jit.name;
             const bronze_fn_desc* desc = range ? range->desc : nullptr;
             if (!desc) {
@@ -332,7 +342,7 @@ uint32_t symForFunction(Session& s, const brass::Function* fn) {
     sym.module = "interpreter";
     if (fn) {
         const std::string_view mir = fn->name();
-        sym.name = mir.empty() ? "<anonymous>" : std::string(mir);
+        sym.name = mir.empty() ? "<anonymous>" : asWritten(mir);
         sym.mirName = std::string(mir);
         if (MirNameDescriber d = mirNameDescriber()) {
             if (const bronze_fn_desc* desc = d(mir)) fillFromDesc(sym, desc);
