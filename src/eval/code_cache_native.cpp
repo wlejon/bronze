@@ -433,6 +433,10 @@ bool nativeCodeCacheEnabled() {
 #endif
 }
 
+static std::atomic<void (*)(const char*, const char*)> gModuleRefused{nullptr};
+
+void setNativeModuleRefused(void (*fn)(const char* path, const char* why)) { gModuleRefused.store(fn); }
+
 bool tryLoadNativeModule(const std::string& dir, const Digest& key, uint64_t bzcChecksum,
                          const std::string& resName, LoadedModule& out) {
 #if defined(BRONZE_EMBED_SHARED_BUILD)
@@ -443,7 +447,19 @@ bool tryLoadNativeModule(const std::string& dir, const Digest& key, uint64_t bzc
 
     std::string error;
     void* image = bronze::eval::detail::openModuleImage(modPath, error);
-    if (!image) return false;
+    if (!image) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true)) {
+            const std::string at = modPath.string();
+            if (const auto fn = gModuleRefused.load()) {
+                fn(at.c_str(), error.c_str());
+            } else {
+                std::fprintf(stderr, "bronze: code cache: a native module was not loaded (%s): %s\n", error.c_str(),
+                             at.c_str());
+            }
+        }
+        return false;
+    }
 
     const std::string entrySym = nativeEntrySymbolFor(bzcChecksum);
     const auto* stamp = static_cast<const uint32_t*>(

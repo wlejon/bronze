@@ -259,6 +259,14 @@ BRONZE_EMBED_API void endThreadPrograms();
 // launch): for a host's loading screens and work status.
 BRONZE_EMBED_API int nativeBuildsInFlight();
 
+// Called once, on the thread that found it, for the first native module the
+// system would not load though its file is there (Windows refuses an unsigned
+// one where code must be signed). The program runs all the same, compiled as
+// it goes, which is slower: a host says so in its own log. With none set it
+// goes to stderr. Set before the first eval.
+using NativeModuleRefused = void (*)(const char* path, const char* why);
+BRONZE_EMBED_API void onNativeModuleRefused(NativeModuleRefused fn);
+
 // For a host's main() to call first, before it reads its arguments: the native
 // modules of large programs are then built by this executable run again as
 // `<executable> <argument>`, a process at the lowest priority that ends with

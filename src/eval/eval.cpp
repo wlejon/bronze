@@ -612,6 +612,8 @@ void retainProgram(std::shared_ptr<BrassTieredProgram> program) {
 
 int nativeBuildsInFlight() { return cache::nativeModuleBuildsInFlight(); }
 
+void onNativeModuleRefused(NativeModuleRefused fn) { cache::setNativeModuleRefused(fn); }
+
 void stopBackgroundCompiles() {
     saveWarmLists();
     cache::stopNativeModuleBuilds();
