@@ -300,9 +300,37 @@ void NativeBuildProcess::stop() {
     state_->cv.notify_all();
 }
 
+/// The memory nothing uses now, in bytes; 0 where the system does not say.
+static uint64_t memoryToSpare() {
+#ifdef _WIN32
+    MEMORYSTATUSEX m{};
+    m.dwLength = sizeof(m);
+    return GlobalMemoryStatusEx(&m) ? m.ullAvailPhys : 0;
+#elif defined(__linux__)
+    unsigned long long kb = 0;
+    if (std::FILE* f = std::fopen("/proc/meminfo", "r")) {
+        char line[128];
+        while (std::fgets(line, sizeof(line), f)) {
+            if (std::sscanf(line, "MemAvailable: %llu", &kb) == 1) break;
+        }
+        std::fclose(f);
+    }
+    return kb * 1024;
+#else
+    return 0;
+#endif
+}
+
 bool NativeBuildProcess::run(const NativeBuildJob& job, std::string& err) {
     err.clear();
     const std::string bytes = packNativeBuildJob(job);
+    // A build takes some hundreds of times its program's size. Where that is not to
+    // spare it would push the app itself out to the disk: the app does without.
+    const uint64_t spare = memoryToSpare(), wants = uint64_t(bytes.size()) * 350 + (uint64_t(1) << 31);
+    if (spare != 0 && bytes.size() > (1u << 20) && spare < wants) {
+        err = "it wants about " + std::to_string(wants >> 20) + " MB of memory, and " + std::to_string(spare >> 20) + " MB are free";
+        return false;
+    }
     std::string size;
     putU64(size, bytes.size());
     // One that ends before it has read it all says so by its status.
