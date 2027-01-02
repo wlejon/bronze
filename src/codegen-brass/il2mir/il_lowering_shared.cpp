@@ -12,8 +12,10 @@
 #include "il_lowering.h"
 #include "il_lowering_dynamic.h"
 
+#include <cstdlib>
 #include <initializer_list>
 #include <iterator>
+#include <string_view>
 
 namespace il2mir {
 
@@ -95,14 +97,14 @@ Value* IlLowering::dynamic_arith(Builder& b, BronzeOp op, Value* lhs, Value* rhs
 }
 
 Value* IlLowering::elem_get(Builder& b, Value* obj, Value* index) {
-    if (shares_operations()) {
+    if (use_shared_ops()) {
         if (Value* called = call_shared(b, SharedOp::ElemGet, {obj, boxed_elem_key(b, index)})) return called;
     }
     return prop_lowering_.lower_elem_get(b, obj, index);
 }
 
 void IlLowering::elem_set(Builder& b, Value* obj, Value* index, Value* val, uint32_t mode) {
-    if (shares_operations() && mode < kDefineWriteMode) {
+    if (use_shared_ops() && mode < kDefineWriteMode) {
         if (call_shared(b, SharedOp::ElemSet, {obj, boxed_elem_key(b, index), val}, {.mode = mode})) return;
     }
     prop_lowering_.lower_elem_set(b, obj, index, val, mode);
@@ -116,54 +118,95 @@ Value* IlLowering::dynamic_strict_eq(Builder& b, Value* lhs, Value* rhs) {
     return lower_dynamic_strict_eq(b, lhs, rhs, &prop_lowering_);
 }
 
-bool IlLowering::shares_operations() const {
+namespace {
+bool aot_shared_ops_enabled() noexcept {
+    static const bool enabled = [] {
+        const char* env = std::getenv("BRONZE_NO_AOT_SHARED_OPS");
+        return !(env != nullptr && std::string_view(env) == "1");
+    }();
+    return enabled;
+}
+}  // namespace
+
+bool IlLowering::jit_shares_operations() const {
     return options_.lazy_bodies && options_.cache_evidence && !options_.companion && !options_.skip_module_stubs;
+}
+
+bool IlLowering::aot_shares_operations() const {
+    return !options_.lazy_bodies && !options_.in_process && !options_.cache_evidence && !options_.companion &&
+           !options_.skip_module_stubs && aot_shared_ops_enabled();
+}
+
+bool IlLowering::shares_operations() const {
+    return jit_shares_operations() || aot_shares_operations();
+}
+
+bool IlLowering::can_share_op(SharedOp op) const {
+    if (!shares_operations()) return false;
+    if (!options_.cache_evidence) {
+        const SharedSpec& spec = spec_of(op);
+        if ((spec.takes & kCache) && prop_lowering_.ic_site_count() == 0) return false;
+        if (op == SharedOp::ObjectLiteral && options_.object_literals.empty()) return false;
+    }
+    return true;
 }
 
 void IlLowering::declare_shared_ops(Module& mod) {
     if (!shares_operations()) return;
+    const bool ev = options_.cache_evidence;
     for (size_t i = 0; i < static_cast<size_t>(SharedOp::Count); ++i) {
-        const SharedSpec& spec = spec_of(static_cast<SharedOp>(i));
+        const SharedOp op = static_cast<SharedOp>(i);
+        if (!can_share_op(op)) continue;
+        const SharedSpec& spec = spec_of(op);
         std::vector<Type> params(spec.operands, Type::i64());
-        const uint32_t numbers = 1 + ((spec.takes & kCache) ? 2 : 0) + ((spec.takes & kCell) ? 1 : 0) +
-                                 ((spec.takes & kMode) ? 1 : 0);
+        const uint32_t numbers = (ev ? 1u : 0u) + ((spec.takes & kCache) ? 2u : 0u) +
+                                 ((ev && (spec.takes & kCell)) ? 1u : 0u) + ((spec.takes & kMode) ? 1u : 0u);
         params.insert(params.end(), numbers, Type::i32());
         if (spec.takes & kArgs) params.insert(params.end(), {Type::ptr(), Type::i32()});
         Function* fn = mod.create_function(module_sym(spec.name), spec.result,
                                            Span<const Type>(params.data(), params.size()));
         fn->set_allow_tail_calls(true);
-        fn->mark_lazy();
-        LazyBody lazy;
-        lazy.shared = static_cast<SharedOp>(i);
-        lazy_bodies_.emplace(fn, std::move(lazy));
+        if (options_.lazy_bodies) {
+            fn->mark_lazy();
+            LazyBody lazy;
+            lazy.shared = op;
+            lazy_bodies_.emplace(fn, std::move(lazy));
+        } else {
+            brass::FunctionWorkScope scope(*fn);
+            if (!build_shared_body(*fn, op)) has_error_ = true;
+        }
     }
 }
 
 Value* IlLowering::call_shared(Builder& b, SharedOp op, std::initializer_list<Value*> operands,
                                const SharedArgs& given) {
-    if (!shares_operations() || prop_lowering_.cold_code() || prop_lowering_.shared_site() ||
-        !prop_lowering_.evidence_marked()) {
+    if (!can_share_op(op) || !use_shared_ops() || prop_lowering_.cold_code() || prop_lowering_.shared_site()) {
         return nullptr;
     }
+    const bool ev = options_.cache_evidence;
+    if (ev && !prop_lowering_.evidence_marked()) return nullptr;
     const SharedSpec& spec = spec_of(op);
-    const uint32_t site = prop_lowering_.slow_site();
+    uint32_t site = 0;
     uint32_t cell = 0;
     if ((spec.takes & kCache) && (given.ic_index >= prop_lowering_.ic_site_count() ||
                                   given.key_index == PropertyLoweringHelper::kNoKey)) {
         return nullptr;
     }
-    if ((spec.takes & kCell) && !prop_lowering_.elem_cell_number(cell)) return nullptr;
-    for (uint32_t arm = 0; arm < kSlowSiteArms; ++arm) {
-        if (((spec.armed >> arm) & 1u) && options_.slow_armed) options_.slow_armed->mark(site + arm);
+    if (ev) {
+        site = prop_lowering_.slow_site();
+        if ((spec.takes & kCell) && !prop_lowering_.elem_cell_number(cell)) return nullptr;
+        for (uint32_t arm = 0; arm < kSlowSiteArms; ++arm) {
+            if (((spec.armed >> arm) & 1u) && options_.slow_armed) options_.slow_armed->mark(site + arm);
+        }
     }
     std::vector<Value*> args(operands);
     const auto number = [&](uint32_t n) { args.push_back(b.build_iconst_i32(static_cast<int32_t>(n))); };
-    number(site);
+    if (ev) number(site);
     if (spec.takes & kCache) {
         number(given.ic_index);
         number(given.key_index);
     }
-    if (spec.takes & kCell) number(cell);
+    if (ev && (spec.takes & kCell)) number(cell);
     if (spec.takes & kMode) number(given.mode);
     if (spec.takes & kArgs) {
         args.push_back(given.args.argv);
@@ -175,6 +218,15 @@ Value* IlLowering::call_shared(Builder& b, SharedOp op, std::initializer_list<Va
 
 bool IlLowering::build_shared_body(Function& fn, SharedOp op) {
     const SharedSpec& spec = spec_of(op);
+    const bool ev = options_.cache_evidence;
+    const bool prev_use_shared = use_shared_ops_;
+    use_shared_ops_ = false;
+    struct RestoreUseShared {
+        bool& slot;
+        bool prev;
+        ~RestoreUseShared() { slot = prev; }
+    } restore_shared{use_shared_ops_, prev_use_shared};
+
     prop_lowering_.set_cold_code(false);
     in_protected_block_ = false;
     current_module_delta_ = nullptr;
@@ -196,15 +248,17 @@ bool IlLowering::build_shared_body(Function& fn, SharedOp op) {
         return b.build_add(b.build_add(base, b.build_iconst_i64(offset)),
                            b.build_mul(b.build_zext_i64(number), b.build_iconst_i64(bytes)));
     };
-    Value* table = module_data_addr(b, "__bronze_ic_table");
     SharedSite shared;
-    const auto words_in = [&](Value* base) {
-        return at(base, ic_slow_count_offset(0, options_.slow_site_count), params[spec.operands], sizeof(uint64_t));
-    };
-    ++next;
-    shared.words = words_in(table);
-    if (op == SharedOp::Construct || op == SharedOp::ObjectLiteral) {
-        shared.image_words = words_in(b.build_func_addr(module_sym("__bronze_ic_table")));
+    Value* table = (ev || (spec.takes & kCache)) ? module_data_addr(b, "__bronze_ic_table") : nullptr;
+    if (ev) {
+        const auto words_in = [&](Value* base) {
+            return at(base, ic_slow_count_offset(0, options_.slow_site_count), params[spec.operands], sizeof(uint64_t));
+        };
+        ++next;
+        shared.words = words_in(table);
+        if (op == SharedOp::Construct || op == SharedOp::ObjectLiteral) {
+            shared.image_words = words_in(b.build_func_addr(module_sym("__bronze_ic_table")));
+        }
     }
     IcSite& site = shared.cache;
     if (spec.takes & kCache) {
@@ -214,12 +268,12 @@ bool IlLowering::build_shared_body(Function& fn, SharedOp op) {
         shared.key = b.build_load_indexed(Type::i32(), b.build_func_addr(prop_lowering_.key_map_sym()),
                                           b.build_zext_i64(params[next++]), sizeof(uint32_t));
     }
-    if (spec.takes & kCell) shared.cell = prop_lowering_.elem_cell_at(b, params[next++]);
+    if (ev && (spec.takes & kCell)) shared.cell = prop_lowering_.elem_cell_at(b, params[next++]);
     if (spec.takes & kMode) shared.mode = params[next++];
     StagedArgs staged;
     if (spec.takes & kArgs) staged = {params[next], params[next + 1]};
 
-    prop_lowering_.set_slow_sites({0});
+    prop_lowering_.set_slow_sites(ev ? std::vector<uint32_t>{0} : std::vector<uint32_t>{});
     prop_lowering_.set_shared_site(&shared);
     Value* result = nullptr;
     const auto arith = [&](BronzeOp which) { return inline_arith(prop_lowering_, b, which, params[0], params[1]); };
@@ -260,7 +314,7 @@ bool IlLowering::build_shared_body(Function& fn, SharedOp op) {
     }
     fn.rebuild_cfg_predecessors();
     // What the callers told the harvest is counted is what this counts.
-    if (shared.armed != spec.armed) {
+    if (ev && shared.armed != spec.armed) {
         if (diag_) {
             diag_->error(std::string(spec.name) + " writes site words " + std::to_string(shared.armed) +
                          " where its sites say " + std::to_string(spec.armed));
@@ -268,6 +322,98 @@ bool IlLowering::build_shared_body(Function& fn, SharedOp op) {
         return false;
     }
     return true;
+}
+
+bool IlLowering::aot_shared_eligible_for(const BronzeFunction& fn_ast) const {
+    if (!aot_shares_operations() || fn_ast.is_specialized || fn_ast.is_hot || is_cold_function(fn_ast) ||
+        fn_ast.is_toplevel) {
+        return false;
+    }
+    constexpr size_t kAotSharedMinInsts = 64;
+    size_t total = 0;
+    for (const BronzeBlock& blk : fn_ast.blocks) {
+        total += blk.instructions.size();
+        if (total >= kAotSharedMinInsts) return true;
+    }
+    return false;
+}
+
+std::vector<uint8_t> IlLowering::compute_blocks_in_loop(const BronzeFunction& fn_ast) const {
+    const size_t n = fn_ast.blocks.size();
+    std::vector<uint8_t> in_loop(n, 0);
+    if (n == 0) return in_loop;
+    std::unordered_map<uint32_t, size_t> id_to_idx;
+    id_to_idx.reserve(n);
+    for (size_t i = 0; i < n; ++i) id_to_idx[fn_ast.blocks[i].id] = i;
+
+    std::vector<std::vector<size_t>> succs(n);
+    for (size_t i = 0; i < n; ++i) {
+        const BronzeBlock& blk = fn_ast.blocks[i];
+        auto add = [&](uint32_t dst) {
+            if (auto it = id_to_idx.find(dst); it != id_to_idx.end()) succs[i].push_back(it->second);
+        };
+        if (blk.handler_id != UINT32_MAX) add(blk.handler_id);
+        if (blk.instructions.empty()) continue;
+        const BronzeInstruction& term = blk.instructions.back();
+        if (term.op == BronzeOp::Jump) {
+            add(term.target.block_id);
+        } else if (term.op == BronzeOp::Branch) {
+            add(term.target.block_id);
+            add(term.else_target.block_id);
+        }
+    }
+
+    constexpr size_t kUnvisited = SIZE_MAX;
+    std::vector<size_t> disc(n, kUnvisited), low(n, 0), scc_stack;
+    std::vector<uint8_t> on_stack(n, 0);
+    scc_stack.reserve(n);
+    size_t timer = 0;
+    struct Frame { size_t u, ei; };
+    std::vector<Frame> dfs;
+    for (size_t root = 0; root < n; ++root) {
+        if (disc[root] != kUnvisited) continue;
+        disc[root] = low[root] = timer++;
+        scc_stack.push_back(root);
+        on_stack[root] = 1;
+        dfs.push_back({root, 0});
+        while (!dfs.empty()) {
+            Frame& f = dfs.back();
+            if (f.ei < succs[f.u].size()) {
+                const size_t v = succs[f.u][f.ei++];
+                if (disc[v] == kUnvisited) {
+                    disc[v] = low[v] = timer++;
+                    scc_stack.push_back(v);
+                    on_stack[v] = 1;
+                    dfs.push_back({v, 0});
+                } else if (on_stack[v]) {
+                    if (disc[v] < low[f.u]) low[f.u] = disc[v];
+                }
+                continue;
+            }
+            const size_t u = f.u;
+            dfs.pop_back();
+            if (!dfs.empty() && low[u] < low[dfs.back().u]) low[dfs.back().u] = low[u];
+            if (low[u] == disc[u]) {
+                size_t begin = scc_stack.size();
+                while (begin > 0) {
+                    --begin;
+                    on_stack[scc_stack[begin]] = 0;
+                    if (scc_stack[begin] == u) break;
+                }
+                bool cyclic = (scc_stack.size() - begin) > 1;
+                if (!cyclic) {
+                    for (size_t v : succs[u]) {
+                        if (v == u) { cyclic = true; break; }
+                    }
+                }
+                if (cyclic) {
+                    for (size_t k = begin; k < scc_stack.size(); ++k) in_loop[scc_stack[k]] = 1;
+                }
+                scc_stack.resize(begin);
+            }
+        }
+    }
+    return in_loop;
 }
 
 }  // namespace il2mir

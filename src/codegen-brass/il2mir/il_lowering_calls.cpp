@@ -60,7 +60,7 @@ uint32_t argv_block_words(const IlLowering* lowering, const BronzeFunction& fn_a
             }
             // The first tiers' array literal (and cold functions'/blocks') is a call (il_lowering_literal.cpp).
             if (inst.op == BronzeOp::ArrayLiteral &&
-                (lowering->shares_operations() || cold_fn ||
+                (lowering->jit_shares_operations() || lowering->aot_shared_eligible_for(fn_ast) || cold_fn ||
                  (blk.cold && lowering->options().in_process && !lowering->options().count_slow_sites)) &&
                 inst.operands.size() <= kStagedArrayLiteralMax) {
                 widest = std::max<uint32_t>(widest, static_cast<uint32_t>(inst.operands.size()));

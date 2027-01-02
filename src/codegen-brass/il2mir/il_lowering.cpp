@@ -185,7 +185,7 @@ Value* IlLowering::alloc_memento(Builder& b, uint32_t site) {
         with_alias_class(b.build_store(Type::i64(), count, offset, b.build_add(n, b.build_iconst_i64(1))),
                          kSlowCountAliasClass);
     };
-    if (SharedSite* shared = prop_lowering_.shared_site()) {
+    if (SharedSite* shared = prop_lowering_.shared_site(); shared && shared->words) {
         shared->armed |= (1u << kAllocCountArm) | (1u << kAllocTenuredArm);
         count_one(shared->words, static_cast<int32_t>(kAllocCountArm * sizeof(uint64_t)));
         return b.build_add(shared->image_words, b.build_iconst_i64(kAllocTenuredArm * sizeof(uint64_t)));
@@ -748,6 +748,9 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
             if (new_dom != idom[i]) { idom[i] = new_dom; changed = true; }
         }
     }
+    const bool aot_shared_eligible = aot_shared_eligible_for(fn_ast);
+    const std::vector<uint8_t> aot_in_loop =
+        aot_shared_eligible ? compute_blocks_in_loop(fn_ast) : std::vector<uint8_t>{};
     std::vector<std::unordered_map<Value*, Value*>> il_end_slot_keys(n_order);
     for (size_t order_idx = 0; order_idx < n_order; ++order_idx) {
         const BronzeBlock* blk_ptr = order[order_idx];
@@ -769,6 +772,15 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
         } cold_guard{prop_lowering_, prop_lowering_.cold_code()};
         if (blk_ast.cold && options_.in_process && !options_.count_slow_sites) {
             prop_lowering_.set_cold_code(true);
+        }
+        struct SharedOpsGuard {
+            IlLowering& self;
+            bool prev;
+            ~SharedOpsGuard() { self.set_use_shared_ops(prev); }
+        } shared_guard{*this, use_shared_ops_};
+        if (aot_shared_eligible) {
+            const size_t blk_idx = static_cast<size_t>(blk_ptr - fn_ast.blocks.data());
+            use_shared_ops_ = (blk_idx < aot_in_loop.size() && aot_in_loop[blk_idx] == 0);
         }
         b.position_at_end(bb);
         // The loop count of a build made to be harvested, at each header.

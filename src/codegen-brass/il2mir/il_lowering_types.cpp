@@ -88,6 +88,7 @@ IlLowering::IlLowering(TranslatorOptions options, DiagnosticReporter* diag)
     prop_lowering_.set_use_module_stubs(!options_.companion && !options_.skip_module_stubs);
     if (options.count_slow_sites && options.slow_site_count != 0) {
         prop_lowering_.set_slow_count_fn([this](Builder& b, uint32_t index) {
+            if (SharedSite* shared = prop_lowering_.shared_site(); shared && !shared->words) return;
             Value* at = slow_word(b, index, /*armed=*/true);
             Value* n = with_alias_class(b.build_load(Type::i64(), at, 0), kSlowCountAliasClass);
             with_alias_class(b.build_store(Type::i64(), at, 0, b.build_add(n, b.build_iconst_i64(1))),
@@ -96,6 +97,7 @@ IlLowering::IlLowering(TranslatorOptions options, DiagnosticReporter* diag)
     }
     if (options.cache_evidence && options.slow_site_count != 0) {
         prop_lowering_.set_shape_turn_fn([this](Builder& b, uint32_t site, Value* keyed) {
+            if (SharedSite* shared = prop_lowering_.shared_site(); shared && !shared->words) return;
             Value* last_at = slow_word(b, site + kLastShapeArm, /*armed=*/false);
             Value* turns_at = slow_word(b, site + kShapeTurnArm, /*armed=*/true);
             Value* now = b.build_or(keyed, b.build_iconst_i64(INT64_MIN));
@@ -111,6 +113,7 @@ IlLowering::IlLowering(TranslatorOptions options, DiagnosticReporter* diag)
     // arm (arm_count) adds one.
     if (options.count_slow_sites && options.slow_site_count != 0) {
         prop_lowering_.set_arm_mark_fn([this](Builder& b, uint32_t index, bool count) {
+            if (SharedSite* shared = prop_lowering_.shared_site(); shared && !shared->words) return;
             Value* at = slow_word(b, index, /*armed=*/true);
             Value* now = b.build_iconst_i64(1);
             if (count) {

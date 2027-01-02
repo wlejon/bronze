@@ -572,6 +572,7 @@ BuiltIlMirQuery buildIlToBrassMirQuery(
         const bool isAllowedCallee =
             !sym.empty() &&
             (definedIlFnNames.count(std::string(sym)) > 0 ||
+             sym.starts_with("__bronze_shared_") ||
              (hasTa && (sym == "__bronze_view_get_stub" || sym == "__bronze_view_set_stub")));
         const brass::Function* calleeMir =
             (!isPatchable && isAllowedCallee && mirMod) ? mirMod->get_function(sym) : nullptr;

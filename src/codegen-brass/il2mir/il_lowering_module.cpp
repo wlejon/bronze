@@ -532,6 +532,12 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
     // 2. Lower each function body, or leave it lazy (il_lowering_lazy.cpp).
     lazy_bodies_.clear();
     precomputed_inline_scopes_.clear();
+    if (aot_shares_operations() &&
+        std::any_of(ast.functions.begin(), ast.functions.end(),
+                    [&](const BronzeFunction& f) { return aot_shared_eligible_for(f); })) {
+        declare_shared_ops(*mod);
+        if (has_error_) return nullptr;
+    }
     if (!options_.lazy_bodies && options_.build_threads != 1 && ast.functions.size() >= 64) {
         if (!lower_functions_parallel(ast, *mod)) return nullptr;
     } else if (options_.lazy_bodies) {

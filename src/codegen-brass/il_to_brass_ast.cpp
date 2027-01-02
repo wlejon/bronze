@@ -854,7 +854,9 @@ il2mir::BronzeFunction convertFunction(const il::Function& fn, size_t fnIdx,
             return false;
         };
         const bool heatCold = fn.heat == il::Function::Heat::Never || fn.heat == il::Function::Heat::Entered;
-        bfn.cold = heatCold || (bfn.is_toplevel && !fn.isSpeculated() && !fn.isOptimistic() && !hasBackedgeLoop(fn));
+        bfn.is_specialized = fn.isSpeculated() || fn.isOptimistic();
+        bfn.is_hot = fn.heat == il::Function::Heat::Hot;
+        bfn.cold = heatCold || (bfn.is_toplevel && !bfn.is_specialized && !hasBackedgeLoop(fn));
         // Counted by its index (BrassBackend::coldEntryCount), the table one
         // word a function of the module.
         if (heatCold && !fn.blocks.empty()) bfn.cold_entry = static_cast<uint32_t>(fnIdx);

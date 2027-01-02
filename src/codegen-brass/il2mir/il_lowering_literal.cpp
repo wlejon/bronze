@@ -59,7 +59,8 @@ Value* IlLowering::shared_object_literal(Builder& b, const BronzeInstruction& in
                                          const std::vector<Value*>& values) {
     const std::vector<uint32_t>& keys = options_.object_literals[inst.imm_i64].keys;
     const size_t n = values.size();
-    if (!shares_operations() || !prop_lowering_.evidence_marked() || prop_lowering_.cold_code() || n == 0 ||
+    if (!can_share_op(SharedOp::ObjectLiteral) || !use_shared_ops() ||
+        (options_.cache_evidence && !prop_lowering_.evidence_marked()) || prop_lowering_.cold_code() || n == 0 ||
         n > kSharedLiteralMax || has_pretenure_site(inst.slow_site)) {
         return nullptr;
     }
@@ -327,7 +328,7 @@ bool IlLowering::lower_literal_instruction(const BronzeInstruction& inst, Builde
         }
         case BronzeOp::ArrayLiteral: {
             const uint32_t n = static_cast<uint32_t>(inst.operands.size());
-            if ((shares_operations() || prop_lowering_.cold_code()) && n <= kStagedArrayLiteralMax) {
+            if ((use_shared_ops() || prop_lowering_.cold_code()) && n <= kStagedArrayLiteralMax) {
                 take_bits();
                 Value* argv = stage_argv(b, opd);
                 res_val = b.build_call("bronze_array_literal", Type::i64(),

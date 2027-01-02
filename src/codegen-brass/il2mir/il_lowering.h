@@ -100,8 +100,15 @@ public:
     // where it is to be lowered inline (a write, which has no result, answers
     // its first operand).
     Value* call_shared(Builder& b, SharedOp op, std::initializer_list<Value*> operands, const SharedArgs& site = {});
-    // Whether this module has shared operations.
+    // Whether this module has shared operations (JIT or AOT).
+    bool jit_shares_operations() const;
+    bool aot_shares_operations() const;
     bool shares_operations() const;
+    bool can_share_op(SharedOp op) const;
+    // Whether the current site/block should emit calls to shared operations.
+    bool use_shared_ops() const noexcept { return jit_shares_operations() || use_shared_ops_; }
+    void set_use_shared_ops(bool on) noexcept { use_shared_ops_ = on; }
+    bool aot_shared_eligible_for(const BronzeFunction& fn_ast) const;
     // Whether `fn_ast` should be lowered compactly and marked cold in MIR.
     bool is_cold_function(const BronzeFunction& fn_ast) const noexcept {
         return fn_ast.cold || (fn_ast.superseded_generic && !options_.count_slow_sites &&
@@ -300,6 +307,7 @@ private:
     // ones, and one's body.
     void declare_shared_ops(Module& mod);
     bool build_shared_body(Function& fn, SharedOp op);
+    std::vector<uint8_t> compute_blocks_in_loop(const BronzeFunction& fn_ast) const;
     // The address of slow-site word `index`, a shared operation's its own.
     // `armed` tells the harvest that the word is counted.
     Value* slow_word(Builder& b, uint32_t index, bool armed);
@@ -405,6 +413,7 @@ private:
     // The function's Boolean block parameters: i32 words every edge passes a
     // 0 or 1 (edge_arg), so a branch on one tests it as it is.
     std::unordered_set<const Value*> zero_one_params_;
+    bool use_shared_ops_ = false;
 };
 
 } // namespace il2mir
