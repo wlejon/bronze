@@ -87,7 +87,8 @@ struct Instruction {
     // and the operand's own definition already says what type it is.
     Type boxType = Type::Void;
     uint32_t keyIndex = 0;           // PropGet/PropSet: key constant index
-    uint32_t icIndex = 0;            // PropGet/PropSet: IC site index
+    static constexpr uint32_t kNoIcSite = UINT32_MAX;
+    uint32_t icIndex = 0;            // PropGet/PropSet: IC site index (or kNoIcSite)
     // A SLOW SITE (il/feedback_site.h numberSlowSites): the index of the counter a build that
     // can be harvested bumps each time one of this instruction's inline fast
     // paths falls to its generic code, or kNoSlowSite. Handed out once, at the

@@ -489,7 +489,9 @@ bool Lowerer::mergeSelfHostLibrary() {
             for (il::Block& b : fn.blocks) {
                 for (il::Instruction& inst : b.instructions) {
                     inst.keyIndex = remapKey(inst.keyIndex);
-                    if (carriesIcSite(inst.op)) inst.icIndex += icBase;
+                    if (carriesIcSite(inst.op) && inst.icIndex != il::Instruction::kNoIcSite) {
+                        inst.icIndex += icBase;
+                    }
                     if (namesFunction(inst.op)) inst.calleeIndex = remapFn(inst.calleeIndex);
                     if (positions) {
                         inst.span.file = file;

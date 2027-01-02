@@ -57,8 +57,8 @@ uint32_t argv_block_words(const IlLowering* lowering, const BronzeFunction& fn_a
             if (inst.op == BronzeOp::ObjectLiteral) {
                 widest = std::max<uint32_t>(widest, static_cast<uint32_t>(2 * inst.operands.size()));
             }
-            // The first tiers' array literal is a call (il_lowering_literal.cpp).
-            if (inst.op == BronzeOp::ArrayLiteral && lowering->shares_operations() &&
+            // The first tiers' array literal (and cold functions') is a call (il_lowering_literal.cpp).
+            if (inst.op == BronzeOp::ArrayLiteral && (lowering->shares_operations() || fn_ast.cold) &&
                 inst.operands.size() <= kStagedArrayLiteralMax) {
                 widest = std::max<uint32_t>(widest, static_cast<uint32_t>(inst.operands.size()));
             }

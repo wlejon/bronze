@@ -400,6 +400,10 @@ bool verify(const Module& module, DiagnosticSink& diags, size_t threads) {
                 }
                 if (inst.op == Op::PropGet || inst.op == Op::PropSet || inst.op == Op::MethodCall ||
                     inst.op == Op::MethodCallSpread || inst.op == Op::ApplyArgs) {
+                    if (inst.op == Op::PropSet && writeMode(inst) == kWriteLiteralElement &&
+                        inst.icIndex == Instruction::kNoIcSite) {
+                        continue;
+                    }
                     if (inst.icIndex >= module.icSiteCount) {
                         diags.error(Span{}, "Function " + fn.name + ": " + opName(inst.op) +
                                                 " names inline-cache site " +

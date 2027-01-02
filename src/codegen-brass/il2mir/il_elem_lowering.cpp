@@ -607,6 +607,11 @@ Value* PropertyLoweringHelper::lower_array_pop(Builder& b, Value* ptr, BasicBloc
 void PropertyLoweringHelper::lower_literal_element(Builder& b, Value* obj, int32_t k, uint32_t key_index, Value* val,
                                                    Value* site) {
     if (val->type().is_tagged()) val = b.build_bitcast_tagged_i64(val);
+    if (cold_code_) {
+        b.build_call("bronze_prop_define", Type::void_type(),
+                     {obj, runtime_key(b, key_index), val, site ? site : b.build_iconst_i64(0)});
+        return;
+    }
     BasicBlock* cur = b.current_block();
     const std::string prefix = "lit_elem_" + std::to_string(cur->parent()->next_block_id());
     BasicBlock* bb_obj = b.append_block(prefix + "_obj");

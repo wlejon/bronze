@@ -798,10 +798,56 @@ il2mir::BronzeFunction convertFunction(const il::Function& fn, size_t fnIdx,
         // brass compiles it for size (mir Function::is_cold): its time is
         // negligible either way. Without a harvest every function is
         // optimized.
-        bfn.cold = fn.heat == il::Function::Heat::Never || fn.heat == il::Function::Heat::Entered;
+        auto hasBackedgeLoop = [](const il::Function& f) -> bool {
+            const size_t nb = f.blocks.size();
+            if (nb == 0) return false;
+            std::unordered_map<il::BlockId, size_t> idToIdx;
+            idToIdx.reserve(nb);
+            for (size_t bi = 0; bi < nb; ++bi) idToIdx[f.blocks[bi].id] = bi;
+            std::vector<uint8_t> color(nb, 0);  // 0=unvisited, 1=on-stack, 2=done
+            std::vector<std::pair<size_t, size_t>> stack;
+            auto collectEdges = [&](size_t bi, std::vector<size_t>& out) {
+                const auto& blk = f.blocks[bi];
+                if (blk.handler != il::kNoBlock) {
+                    if (auto it = idToIdx.find(blk.handler); it != idToIdx.end()) out.push_back(it->second);
+                }
+                if (blk.instructions.empty()) return;
+                const auto& term = blk.instructions.back();
+                if (term.op == il::Op::Jump) {
+                    if (auto it = idToIdx.find(term.target.block); it != idToIdx.end()) out.push_back(it->second);
+                } else if (term.op == il::Op::Branch) {
+                    if (auto it = idToIdx.find(term.target.block); it != idToIdx.end()) out.push_back(it->second);
+                    if (auto it = idToIdx.find(term.elseTarget.block); it != idToIdx.end()) out.push_back(it->second);
+                }
+            };
+            std::vector<std::vector<size_t>> succs(nb);
+            for (size_t bi = 0; bi < nb; ++bi) collectEdges(bi, succs[bi]);
+            for (size_t start = 0; start < nb; ++start) {
+                if (color[start] != 0) continue;
+                color[start] = 1;
+                stack.emplace_back(start, 0);
+                while (!stack.empty()) {
+                    auto& [u, ei] = stack.back();
+                    if (ei == succs[u].size()) {
+                        color[u] = 2;
+                        stack.pop_back();
+                        continue;
+                    }
+                    const size_t v = succs[u][ei++];
+                    if (color[v] == 1) return true;
+                    if (color[v] == 0) {
+                        color[v] = 1;
+                        stack.emplace_back(v, 0);
+                    }
+                }
+            }
+            return false;
+        };
+        const bool heatCold = fn.heat == il::Function::Heat::Never || fn.heat == il::Function::Heat::Entered;
+        bfn.cold = heatCold || (bfn.is_toplevel && !fn.isSpeculated() && !fn.isOptimistic() && !hasBackedgeLoop(fn));
         // Counted by its index (BrassBackend::coldEntryCount), the table one
         // word a function of the module.
-        if (bfn.cold && !fn.blocks.empty()) bfn.cold_entry = static_cast<uint32_t>(fnIdx);
+        if (heatCold && !fn.blocks.empty()) bfn.cold_entry = static_cast<uint32_t>(fnIdx);
 
         bfn.params.reserve(fn.params.size());
         for (size_t p = 0; p < fn.params.size(); ++p) {

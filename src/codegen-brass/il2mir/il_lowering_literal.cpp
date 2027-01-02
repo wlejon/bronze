@@ -241,6 +241,22 @@ bool IlLowering::lower_literal_instruction(const BronzeInstruction& inst, Builde
                 res_val = called;
                 return true;
             }
+            Value* cache = b.build_add(module_data_addr(b, std::string(kLiteralShapesSymbol)),
+                                       b.build_iconst_i64(inst.imm_i64 * 16));
+            uint64_t numbers = 0;
+            for (size_t i = 0; i < opd.size() && i < BRONZE_ABI_SHAPE_DOUBLE_SLOT_LIMIT; ++i) {
+                if (is_number_slot_key(lit.keys[i])) numbers |= uint64_t{1} << i;
+            }
+            if (prop_lowering_.cold_code()) {
+                std::vector<Value*> staged = opd;
+                for (uint32_t k : lit.keys) staged.push_back(b.build_zext_i64(get_key_id(b, k)));
+                Value* argv = stage_argv(b, staged);
+                res_val = b.build_call("bronze_object_literal", Type::i64(),
+                                       {cache, b.build_iconst_i32(static_cast<int32_t>(inl)),
+                                        b.build_iconst_i32(static_cast<int32_t>(opd.size())), argv,
+                                        b.build_iconst_i64(static_cast<int64_t>(numbers))});
+                return true;
+            }
             Function* fn = b.current_block()->parent();
             const std::string p = "objlit_" + std::to_string(fn->next_block_id());
             BasicBlock* cur = b.current_block();
@@ -251,8 +267,6 @@ bool IlLowering::lower_literal_instruction(const BronzeInstruction& inst, Builde
             slow->set_cold();
             b.position_at_end(cur);
 
-            Value* cache = b.build_add(module_data_addr(b, std::string(kLiteralShapesSymbol)),
-                                       b.build_iconst_i64(inst.imm_i64 * 16));
             Value* root = with_alias_class(b.build_load(Type::i64(), cache, 0), kRuntimeWordAliasClass);
             Value* shape = with_alias_class(b.build_load(Type::i64(), cache, 8), kRuntimeWordAliasClass);
             Value* tls_root = b.build_load(Type::i64(), tls_block(b), root_off);
@@ -263,11 +277,9 @@ bool IlLowering::lower_literal_instruction(const BronzeInstruction& inst, Builde
             // (`numbers`, runtime/literal.cpp), and a double slot takes only
             // a Number, so the fast path is for an object whose every value
             // there that is not known a Number is one.
-            uint64_t numbers = 0;
             std::vector<size_t> tested;
             for (size_t i = 0; i < opd.size() && i < BRONZE_ABI_SHAPE_DOUBLE_SLOT_LIMIT; ++i) {
                 if (!is_number_slot_key(lit.keys[i])) continue;
-                numbers |= uint64_t{1} << i;
                 if (boxed_f64_source(opd[i]) == nullptr) tested.push_back(i);
             }
             if (!tested.empty()) {
@@ -315,7 +327,7 @@ bool IlLowering::lower_literal_instruction(const BronzeInstruction& inst, Builde
         }
         case BronzeOp::ArrayLiteral: {
             const uint32_t n = static_cast<uint32_t>(inst.operands.size());
-            if (shares_operations() && n <= kStagedArrayLiteralMax) {
+            if ((shares_operations() || prop_lowering_.cold_code()) && n <= kStagedArrayLiteralMax) {
                 take_bits();
                 Value* argv = stage_argv(b, opd);
                 res_val = b.build_call("bronze_array_literal", Type::i64(),

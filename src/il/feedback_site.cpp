@@ -56,6 +56,7 @@ uint64_t icLayoutDigest(const Module& module) {
                     inst.op != Op::MethodCallSpread && inst.op != Op::ApplyArgs) {
                     continue;
                 }
+                if (inst.icIndex == Instruction::kNoIcSite) continue;
                 if (inst.icIndex < bySite.size()) {
                     if (bySite[inst.icIndex].first == UINT32_MAX) {
                         bySite[inst.icIndex] = {static_cast<uint32_t>(inst.op), inst.keyIndex};

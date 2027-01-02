@@ -435,7 +435,7 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
             setInst.result = il::kNoValue;
             setInst.operands = {cookedArr, strId};
             setInst.keyIndex = getKeyConstantIndex(std::to_string(i));
-            setInst.icIndex = icSiteCounter_++;
+            setInst.icIndex = il::Instruction::kNoIcSite;
             // Defined, not assigned (13.2.8.4 GetTemplateObject), like an
             // array literal's elements (il.h kWriteLiteralElement).
             setInst.immI32 = il::kWriteLiteralElement;
@@ -467,7 +467,7 @@ std::optional<Lowerer::Value> Lowerer::lowerExpr(const ast::Expr& expr, il::Func
             setInst.result = il::kNoValue;
             setInst.operands = {rawArr, strId};
             setInst.keyIndex = getKeyConstantIndex(std::to_string(i));
-            setInst.icIndex = icSiteCounter_++;
+            setInst.icIndex = il::Instruction::kNoIcSite;
             // Defined, not assigned (13.2.8.4 GetTemplateObject), like an
             // array literal's elements (il.h kWriteLiteralElement).
             setInst.immI32 = il::kWriteLiteralElement;

@@ -546,7 +546,7 @@ namespace detail {
                         inst.op == il::Op::ApplyArgs) {
                         if (inst.icIndex >= origIcCount) inst.icIndex = UINT32_MAX;
                     } else if (inst.op == il::Op::PropGet || inst.op == il::Op::PropSet) {
-                        if (inst.icIndex >= origIcCount) {
+                        if (inst.icIndex != il::Instruction::kNoIcSite && inst.icIndex >= origIcCount) {
                             propIcRemap.try_emplace(inst.icIndex, UINT32_MAX);
                         }
                     } else if (inst.op == il::Op::ShapeCell && inst.immI32 >= 0) {
@@ -575,7 +575,7 @@ namespace detail {
                 for (il::Block& blk : fn.blocks) {
                     for (il::Instruction& inst : blk.instructions) {
                         if ((inst.op == il::Op::PropGet || inst.op == il::Op::PropSet) &&
-                            inst.icIndex >= origIcCount) {
+                            inst.icIndex != il::Instruction::kNoIcSite && inst.icIndex >= origIcCount) {
                             inst.icIndex = propIcRemap[inst.icIndex];
                         }
                     }

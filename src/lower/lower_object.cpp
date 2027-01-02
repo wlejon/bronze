@@ -569,7 +569,6 @@ std::optional<Lowerer::Value> Lowerer::lowerArrayLit(const ast::ArrayLit* arrLit
         auto elemBoxed = boxValueIfNeeded(*elemOpt, ilFn);
 
         uint32_t keyIdx = getKeyConstantIndex(std::to_string(i));
-        uint32_t icIdx = icSiteCounter_++;
 
         // An array literal's elements are DEFINED on the fresh array, never
         // assigned (13.2.4.1's CreateDataPropertyOrThrow), so no inherited
@@ -580,7 +579,7 @@ std::optional<Lowerer::Value> Lowerer::lowerArrayLit(const ast::ArrayLit* arrLit
         setInst.result = il::kNoValue;
         setInst.operands = {res, elemBoxed.id};
         setInst.keyIndex = keyIdx;
-        setInst.icIndex = icIdx;
+        setInst.icIndex = il::Instruction::kNoIcSite;
         setInst.immI32 = il::kWriteLiteralElement;
         emitInst(ilFn, setInst);
     }
@@ -782,7 +781,7 @@ Lowerer::Value Lowerer::lazyArgumentsList(Value args, il::Function& ilFn) {
         set.type = il::Type::Void;
         set.operands = {create.result, param.id};
         set.keyIndex = getKeyConstantIndex(std::to_string(i));
-        set.icIndex = icSiteCounter_++;
+        set.icIndex = il::Instruction::kNoIcSite;
         set.immI32 = il::kWriteLiteralElement;
         emitInst(ilFn, set);
     }
