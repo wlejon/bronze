@@ -10,11 +10,39 @@ namespace bronze::runtime::sampling {
 
 #if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
 
+namespace {
+
+// Where RtlVirtualUnwind will read `entry`'s frame from: its frame register
+// less its offset once the prologue has set it, else RSP. The thread may have
+// been stopped where that register already holds the caller's value, any number
+// at all, and the unwinder reads through it unasked. (A fault there cannot be
+// caught and passed over: its dispatch may want a lock the stopped thread has.)
+uint64_t frameBase(const CONTEXT& ctx, uintptr_t imageBase, const RUNTIME_FUNCTION& entry) {
+    if (entry.UnwindData & 1) return ctx.Rsp;   // (it names another entry, not its own data)
+    const auto* info = reinterpret_cast<const uint8_t*>(imageBase + entry.UnwindData);
+    const uint8_t prologue = info[1], codes = info[2], reg = info[3] & 15, offset = info[3] >> 4;
+    if (reg == 0) return ctx.Rsp;
+    const uint64_t at = ctx.Rip - (imageBase + entry.BeginAddress);
+    bool set = at >= prologue;
+    // (Inside the prologue: whether its UWOP_SET_FPREG has run.)
+    for (uint32_t i = 0; !set && i < codes;) {
+        const uint8_t when = info[4 + i * 2], op = info[5 + i * 2] & 15, arg = info[5 + i * 2] >> 4;
+        if (op == 3) {
+            set = at >= when;
+            break;
+        }
+        i += op == 1 ? (arg == 0 ? 2 : 3) : (op == 4 || op == 8) ? 2 : (op == 5 || op == 9) ? 3 : 1;
+    }
+    // (CONTEXT holds the sixteen registers in the order they are numbered.)
+    return set ? (&ctx.Rax)[reg] - uint64_t(offset) * 16 : ctx.Rsp;
+}
+
+}  // namespace
+
 uint32_t walkStack(const void* context, uint64_t* pcs, uint64_t* sps, uint32_t maxFrames) {
     CONTEXT ctx = *static_cast<const CONTEXT*>(context);
     uint32_t n = 0;
-    // The stack bounds, so the leaf-frame return-address read below can never
-    // touch memory outside the target's stack.
+    // The stack bounds: nothing below reads a frame from outside them.
     uint64_t stackLo = 0, stackHi = 0;
     {
         MEMORY_BASIC_INFORMATION mbi;
@@ -44,12 +72,14 @@ uint32_t walkStack(const void* context, uint64_t* pcs, uint64_t* sps, uint32_t m
             ctx.Rsp += 8;
             continue;
         }
+        const uint64_t base = frameBase(ctx, imageBase, *static_cast<const RUNTIME_FUNCTION*>(entry));
+        if (base < stackLo || base >= stackHi) break;
         void* handlerData = nullptr;
         DWORD64 establisher = 0;
         ::RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, ctx.Rip,
                            const_cast<PRUNTIME_FUNCTION>(static_cast<const RUNTIME_FUNCTION*>(entry)), &ctx, &handlerData,
                            &establisher, nullptr);
-        if (ctx.Rsp != 0 && stackLo != 0 && (ctx.Rsp < stackLo || ctx.Rsp > stackHi)) break;
+        if (ctx.Rsp < stackLo || ctx.Rsp > stackHi) break;
     }
     return n;
 }
