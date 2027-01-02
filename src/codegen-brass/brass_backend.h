@@ -76,7 +76,7 @@ public:
     // object file, and never harvested.
     void setInProcess(bool on) { inProcess_ = on; }
     // Whether the module init registers function source slices
-    // (`__bronze_source_text_N` / `__bronze_source_entries_N`). Only an
+    // (`__bronze_source_texts` / `__bronze_source_map`). Only an
     // object file (buildObjectFile) defines those tables; a MIR module
     // compiled by another engine must leave the registration out, since the
     // data symbols would not resolve.

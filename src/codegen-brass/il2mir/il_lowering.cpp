@@ -620,13 +620,18 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
                 Value* cell_count = b.build_iconst_i32(static_cast<int32_t>(options_.shape_cell_count));
                 b.build_call("bronze_register_shape_cells", Type::void_type(), {cells_addr, keys_addr, cell_count});
             }
-            for (size_t f = 0; f < options_.source_files.size(); ++f) {
-                if (options_.source_files[f].entry_count == 0) continue;
-                Value* text_addr = b.build_func_addr(module_sym("__bronze_source_text_" + std::to_string(f)));
-                Value* text_len = b.build_iconst_i32(static_cast<int32_t>(options_.source_files[f].text_len));
-                Value* entries_addr = b.build_func_addr(module_sym("__bronze_source_entries_" + std::to_string(f)));
-                Value* entries_count = b.build_iconst_i32(static_cast<int32_t>(options_.source_files[f].entry_count));
-                b.build_call("bronze_register_fn_sources", Type::void_type(), {text_addr, text_len, entries_addr, entries_count});
+            {
+                uint32_t activeSourceFiles = 0;
+                for (const auto& sf : options_.source_files) {
+                    if (sf.entry_count > 0) ++activeSourceFiles;
+                }
+                if (activeSourceFiles > 0) {
+                    Value* texts_addr = b.build_func_addr(module_sym("__bronze_source_texts"));
+                    Value* file_count = b.build_iconst_i32(static_cast<int32_t>(activeSourceFiles));
+                    Value* map_blob_addr = b.build_func_addr(module_sym("__bronze_source_map"));
+                    b.build_call("bronze_register_fn_source_map", Type::void_type(),
+                                 {texts_addr, file_count, ranges_addr, range_count, map_blob_addr});
+                }
             }
         }
         // The entry count of a build made to be harvested (il/feedback_site.h

@@ -52,6 +52,7 @@ bronze_add_module(runtime
         integrity.cpp
         exception.cpp
         stack_trace.cpp
+        stack_trace_packed.cpp
         stack_call_sites.cpp
         source_map.cpp
         callee_text.cpp

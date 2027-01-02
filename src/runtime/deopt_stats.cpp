@@ -14,6 +14,7 @@
 
 #include "abi/bronze_abi.h"
 #include "runtime/runtime_profile_umbrella.h"
+#include "support/deflate.h"
 
 namespace {
 
@@ -59,7 +60,22 @@ void report() {
     std::vector<std::string> retired;
     uint64_t total = 0;
     for (const Table& t : s.tables) {
-        std::vector<std::string> lines = split(t.text, '\n');
+        std::string inflated;
+        const std::string* textPtr = nullptr;
+        std::string rawOwned;
+        if (std::strncmp(t.text, "\x01DSZ", 4) == 0) {
+            const auto* u = reinterpret_cast<const uint8_t*>(t.text);
+            const uint32_t rawLen = static_cast<uint32_t>(u[4]) | (static_cast<uint32_t>(u[5]) << 8) |
+                                    (static_cast<uint32_t>(u[6]) << 16) | (static_cast<uint32_t>(u[7]) << 24);
+            const uint32_t compLen = static_cast<uint32_t>(u[8]) | (static_cast<uint32_t>(u[9]) << 8) |
+                                     (static_cast<uint32_t>(u[10]) << 16) | (static_cast<uint32_t>(u[11]) << 24);
+            if (!bronze::support::deflate::inflateRawExact(u + 12, compLen, rawLen, inflated)) continue;
+            textPtr = &inflated;
+        } else {
+            rawOwned.assign(t.text);
+            textPtr = &rawOwned;
+        }
+        std::vector<std::string> lines = split(*textPtr, '\n');
         // A function's rank is its place among the distinct names, in order.
         std::string last;
         uint32_t rank = 0;

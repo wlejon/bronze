@@ -60,12 +60,25 @@ bool finishChunk(std::vector<uint8_t> raw, uint32_t fnCount, CompressedChunk& ou
     return true;
 }
 
+// A stack map matters to the collector only if it has a non-empty slot area
+// or at least one safepoint record with a live root. Wrappers and leaf thunks
+// routinely record call safepoints with zero roots; skipping them avoids
+// emitting useless stack maps and code-range entries.
+bool hasLiveStackMap(const brass::FunctionStackMap& fnMap) {
+    if (fnMap.records.empty()) return false;
+    if (fnMap.slot_area_hi > fnMap.slot_area_lo) return true;
+    for (const auto& rec : fnMap.records) {
+        if (!rec.roots.empty()) return true;
+    }
+    return false;
+}
+
 }  // namespace
 
-std::unordered_map<std::string, ChunkRef> emitChunkedPcTables(
+ChunkTable emitChunkedPcTables(
     ObjectFile& obj, Section& roSec, int32_t roIdx,
     const std::string& entrySymbol, const std::vector<PcTableChunkInput>& items) {
-    std::unordered_map<std::string, ChunkRef> out;
+    ChunkTable out;
     if (items.empty()) return out;
 
     // Global dedup in deterministic input order.
@@ -138,7 +151,7 @@ std::unordered_map<std::string, ChunkRef> emitChunkedPcTables(
         for (size_t i = 0; i < chunks.size(); ++i) buildChunk(i);
     }
 
-    std::vector<std::string> chunkSyms(chunks.size());
+    std::vector<uint32_t> denseChunkIdx(chunks.size(), UINT32_MAX);
     for (size_t ci = 0; ci < chunks.size(); ++ci) {
         if (!ok[ci]) continue;
         roSec.align_to(4);
@@ -153,26 +166,29 @@ std::unordered_map<std::string, ChunkRef> emitChunkedPcTables(
         emitU32Le(roSec, built[ci].rawSize);
         emitU32Le(roSec, built[ci].compSize);
         roSec.emit_bytes(built[ci].payload);
-        chunkSyms[ci] = moduleSymbolName(entrySymbol, "__bronze_pc_table_chunk_" + std::to_string(ci));
-        obj.add_symbol({chunkSyms[ci], roIdx, off, roSec.data.size() - off,
+        std::string sym = moduleSymbolName(entrySymbol, "__bronze_pc_table_chunk_" + std::to_string(ci));
+        obj.add_symbol({sym, roIdx, off, roSec.data.size() - off,
                         SymbolBinding::Local, SymbolType::Object});
+        denseChunkIdx[ci] = static_cast<uint32_t>(out.chunkSyms.size());
+        out.chunkSyms.push_back(std::move(sym));
     }
 
-    out.reserve(items.size());
+    out.refs.reserve(items.size());
     for (size_t i = 0; i < items.size(); ++i) {
         const size_t u = itemToUnique[i];
         if (u == static_cast<size_t>(-1)) continue;
         const auto [ci, fi] = uniqueLoc[u];
-        if (!chunkSyms[ci].empty()) {
-            out.emplace(items[i].fnName, ChunkRef{chunkSyms[ci], fi});
+        const uint32_t dci = denseChunkIdx[ci];
+        if (dci != UINT32_MAX) {
+            out.refs.emplace(items[i].fnName, ChunkRef{out.chunkSyms[dci], dci, fi});
         }
     }
     return out;
 }
 
-std::unordered_map<std::string, ChunkRef> emitChunkedStackMaps(
+ChunkTable emitChunkedStackMaps(
     ObjectFile& obj, Section& roSec, int32_t roIdx, const std::string& entrySymbol) {
-    std::unordered_map<std::string, ChunkRef> out;
+    ChunkTable out;
     const auto& stackMapFns = obj.stack_maps.functions();
     const size_t smCount = stackMapFns.size();
     if (smCount == 0) return out;
@@ -181,7 +197,7 @@ std::unordered_map<std::string, ChunkRef> emitChunkedStackMaps(
     std::vector<std::vector<uint8_t>> encodedSingle(smCount);
     auto encodeSingle = [&](size_t idx) {
         const auto& fnMap = stackMapFns[idx];
-        if (fnMap.records.empty()) return;
+        if (!hasLiveStackMap(fnMap)) return;
         brass::FunctionStackMap stripped = fnMap;
         stripped.function_name.clear();
         stripped.code_offset = 0;
@@ -258,7 +274,7 @@ std::unordered_map<std::string, ChunkRef> emitChunkedStackMaps(
         for (size_t i = 0; i < chunks.size(); ++i) buildChunk(i);
     }
 
-    std::vector<std::string> chunkSyms(chunks.size());
+    std::vector<uint32_t> denseChunkIdx(chunks.size(), UINT32_MAX);
     for (size_t ci = 0; ci < chunks.size(); ++ci) {
         if (!ok[ci]) continue;
         roSec.align_to(4);
@@ -272,18 +288,21 @@ std::unordered_map<std::string, ChunkRef> emitChunkedStackMaps(
         emitU32Le(roSec, built[ci].rawSize);
         emitU32Le(roSec, built[ci].compSize);
         roSec.emit_bytes(built[ci].payload);
-        chunkSyms[ci] = moduleSymbolName(entrySymbol, "__bronze_stack_map_chunk_" + std::to_string(ci));
-        obj.add_symbol({chunkSyms[ci], roIdx, off, roSec.data.size() - off,
+        std::string sym = moduleSymbolName(entrySymbol, "__bronze_stack_map_chunk_" + std::to_string(ci));
+        obj.add_symbol({sym, roIdx, off, roSec.data.size() - off,
                         SymbolBinding::Local, SymbolType::Object});
+        denseChunkIdx[ci] = static_cast<uint32_t>(out.chunkSyms.size());
+        out.chunkSyms.push_back(std::move(sym));
     }
 
-    out.reserve(smCount);
+    out.refs.reserve(smCount);
     for (size_t i = 0; i < smCount; ++i) {
         const size_t u = fnToUnique[i];
         if (u == static_cast<size_t>(-1)) continue;
         const auto [ci, fi] = uniqueLoc[u];
-        if (!chunkSyms[ci].empty()) {
-            out.emplace(stackMapFns[i].function_name, ChunkRef{chunkSyms[ci], fi});
+        const uint32_t dci = denseChunkIdx[ci];
+        if (dci != UINT32_MAX) {
+            out.refs.emplace(stackMapFns[i].function_name, ChunkRef{out.chunkSyms[dci], dci, fi});
         }
     }
     return out;

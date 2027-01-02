@@ -217,9 +217,6 @@ std::unique_ptr<TieredProgramImage> TieredProgramImage::load(const brass::object
     dataSyms.reserve(image.symbols.size() + 1);
     for (const auto& sym : image.symbols) {
         if (sym.section_index < 0) continue;
-        // Per-function descriptor symbols are resolved only via `data` (TieredProgramImage::descriptorOf),
-        // never referenced by MIR code; skipping them halves external symbol registrations on large modules.
-        if (sym.name.find("__bronze_fn_desc_") != std::string::npos) continue;
         if (void* addr = data.get_symbol_address(sym.name)) dataSyms.emplace_back(sym.name, addr);
     }
     // The entry's key table under the name il2mir gives it for a default
@@ -254,39 +251,41 @@ void TieredProgramImage::observe(const brass::Module& module, const il::Module& 
     pipeline_ = &pipeline;
     // Descriptors resolve on first ask (descriptorOf).
     entrySymbol_ = entrySymbol;
+    lineTables_ = il.lineTables;
+    const std::vector<std::string> uniqueNames = computeUniqueFunctionNames(il);
+    fnMeta_.reserve(il.functions.size());
+    metaByMirName_.reserve(il.functions.size() + 2);
+    for (size_t i = 0; i < il.functions.size(); ++i) {
+        const auto& fn = il.functions[i];
+        // Cold companion modules decode with deferred/stripped blocks; rely on
+        // `isExternal` there so interpreted functions and AOT callees keep descriptors.
+        if (data_ ? fn.blocks.empty() : fn.isExternal) continue;
+        std::string_view logicalName = fn.name;
+        if (fn.isCoroutineBody() && logicalName.size() > 5 &&
+            logicalName.substr(logicalName.size() - 5) == ".body") {
+            logicalName.remove_suffix(5);
+        }
+        std::string_view nameStr;
+        if (!fn.displayName.empty()) {
+            nameStr = fn.displayName;
+        } else if (uniqueNames[i] == "main" || logicalName == "main" ||
+                   (fn.descFlags & BRONZE_FN_DESC_TOPLEVEL) != 0) {
+            nameStr = "";
+        } else if (logicalName.rfind("__anon_fn", 0) == 0) {
+            nameStr = "<anonymous>";
+        } else {
+            nameStr = logicalName;
+        }
+        const uint32_t idx = static_cast<uint32_t>(fnMeta_.size());
+        fnMeta_.push_back(FnMeta{uniqueNames[i], std::string(nameStr), fn.sourceFile, fn.sourceBegin,
+                                 fn.sourceEnd, fn.descFlags, fn.isCoroutineBody()});
+        metaByMirName_.emplace(uniqueNames[i], idx);
+        if (uniqueNames[i] == "main" && !entrySymbol.empty() && entrySymbol != "main") {
+            metaByMirName_.emplace(entrySymbol, idx);
+        }
+    }
     if (data_) {
         sourceTexts_ = il.sourceTexts;
-        lineTables_ = il.lineTables;
-        const std::vector<std::string> uniqueNames = computeUniqueFunctionNames(il);
-        fnMeta_.reserve(il.functions.size());
-        metaByMirName_.reserve(il.functions.size() + 2);
-        for (size_t i = 0; i < il.functions.size(); ++i) {
-            const auto& fn = il.functions[i];
-            if (fn.blocks.empty()) continue;
-            std::string_view logicalName = fn.name;
-            if (fn.isCoroutineBody() && logicalName.size() > 5 &&
-                logicalName.substr(logicalName.size() - 5) == ".body") {
-                logicalName.remove_suffix(5);
-            }
-            std::string_view nameStr;
-            if (!fn.displayName.empty()) {
-                nameStr = fn.displayName;
-            } else if (uniqueNames[i] == "main" || logicalName == "main" ||
-                       (fn.descFlags & BRONZE_FN_DESC_TOPLEVEL) != 0) {
-                nameStr = "";
-            } else if (logicalName.rfind("__anon_fn", 0) == 0) {
-                nameStr = "<anonymous>";
-            } else {
-                nameStr = logicalName;
-            }
-            const uint32_t idx = static_cast<uint32_t>(fnMeta_.size());
-            fnMeta_.push_back(FnMeta{uniqueNames[i], std::string(nameStr), fn.sourceFile, fn.sourceBegin,
-                                     fn.sourceEnd, fn.descFlags, fn.isCoroutineBody()});
-            metaByMirName_.emplace(uniqueNames[i], idx);
-            if (uniqueNames[i] == "main" && !entrySymbol.empty() && entrySymbol != "main") {
-                metaByMirName_.emplace(entrySymbol, idx);
-            }
-        }
         runtime::setFnSourceFallback(&lookupTieredFnSource);
         runtime::setFileTextFallback(&lookupTieredFileText);
     }
@@ -390,47 +389,42 @@ const bronze_fn_desc* TieredProgramImage::descriptorOf(std::string_view mirName)
         std::lock_guard<std::mutex> lock(descsMutex_);
         if (auto it = descs_.find(key); it != descs_.end()) return it->second;
     }
+    auto mit = metaByMirName_.find(key);
+    if (mit == metaByMirName_.end() || (data_ && (!module_ || !module_->get_function(key) ||
+                                                  !module_->get_function(key)->has_body()))) {
+        std::lock_guard<std::mutex> lock(descsMutex_);
+        descs_.emplace(std::move(key), nullptr);
+        return nullptr;
+    }
+    const FnMeta& m = fnMeta_[mit->second];
+    const std::string codeSym = (m.uniqueName == "main")
+                                    ? (entrySymbol_.empty() ? std::string("main") : entrySymbol_)
+                                    : m.isCoroutineBody ? m.uniqueName
+                                                        : ("__wrapper_" + m.uniqueName);
+    void* codePtr = nullptr;
     if (data_) {
-        const brass::Function* fn = module_ ? module_->get_function(key) : nullptr;
-        auto mit = metaByMirName_.find(key);
-        if (!fn || !fn->has_body() || mit == metaByMirName_.end()) {
-            std::lock_guard<std::mutex> lock(descsMutex_);
-            descs_.emplace(std::move(key), nullptr);
-            return nullptr;
-        }
-        const FnMeta& m = fnMeta_[mit->second];
-        const std::string codeSym = (m.uniqueName == "main")
-                                        ? (entrySymbol_.empty() ? std::string("main") : entrySymbol_)
-                                        : m.isCoroutineBody ? m.uniqueName
-                                                            : ("__wrapper_" + m.uniqueName);
-        void* codePtr = nullptr;
         if (pipeline_ && module_) {
             if (const brass::Function* codeFn = module_->get_function(codeSym)) {
                 codePtr = pipeline_->function_address(codeSym, codeFn);
             }
         }
-        uint32_t line = 1;
-        uint32_t col = 1;
-        if (m.sourceFile < lineTables_.size()) {
-            const SourceBuffer::LineCol lc = lineTables_[m.sourceFile].lineCol(m.sourceBegin);
-            line = lc.line;
-            col = lc.column;
-        }
-        const char* fileStr = fileName(m.sourceFile);
-        if (!fileStr) fileStr = "";
-        std::lock_guard<std::mutex> lock(descsMutex_);
-        if (auto it = descs_.find(key); it != descs_.end()) return it->second;
-        ownedNames_.push_back(m.displayName);
-        ownedDescs_.push_back(bronze_fn_desc{ownedNames_.back().c_str(), fileStr, line, col, m.descFlags, codePtr});
-        const bronze_fn_desc* desc = &ownedDescs_.back();
-        descs_.emplace(std::move(key), desc);
-        return desc;
+    } else {
+        codePtr = symbolAddress(codeSym);
     }
+    uint32_t line = 1;
+    uint32_t col = 1;
+    if (m.sourceFile < lineTables_.size()) {
+        const SourceBuffer::LineCol lc = lineTables_[m.sourceFile].lineCol(m.sourceBegin);
+        line = lc.line;
+        col = lc.column;
+    }
+    const char* fileStr = fileName(m.sourceFile);
+    if (!fileStr) fileStr = "";
     std::lock_guard<std::mutex> lock(descsMutex_);
     if (auto it = descs_.find(key); it != descs_.end()) return it->second;
-    const std::string unique = (key == entrySymbol_) ? "main" : key;
-    const bronze_fn_desc* desc = static_cast<const bronze_fn_desc*>(
-        symbolAddress(codegen::moduleSymbolName(entrySymbol_, "__bronze_fn_desc_" + unique)));
+    ownedNames_.push_back(m.displayName);
+    ownedDescs_.push_back(bronze_fn_desc{ownedNames_.back().c_str(), fileStr, line, col, m.descFlags, codePtr});
+    const bronze_fn_desc* desc = &ownedDescs_.back();
     descs_.emplace(std::move(key), desc);
     return desc;
 }

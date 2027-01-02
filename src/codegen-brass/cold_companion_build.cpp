@@ -204,8 +204,8 @@ std::string encodeCompanion(const il::Module& module, const ColdCompanionInputs&
         if (interpreted) continue;
         fn.isExternal = fn.isExternal || module.functions[i].blocks.empty();
         fn.inlineScopes.clear();
-        // What only the image's descriptor and wrapper read.
-        fn.displayName.clear();
+        // Keep `displayName` so inlined non-interpreted callees preserve their
+        // stack-trace names when TieredProgramImage::attach builds descriptors.
         for (il::Param& p : fn.params) p.name.clear();
     }
     Writer w;
@@ -411,15 +411,21 @@ bool emitColdCompanion(ObjectFile& obj, const BrassBackend& backend, const il::M
     const std::string& entry = backend.entrySymbol();
     const std::string& blob = plan.blob;
     std::set<std::string>& names = plan.names;
-    // What the resolver itself reads: each interpreted function's descriptor
-    // and every inlined callee's (TieredProgramImage::descriptorOf), and the
-    // file table.
+    // What the resolver itself reads: each interpreted function's entry/wrapper
+    // code pointer and every inlined callee's (TieredProgramImage::descriptorOf),
+    // and the file table.
+    auto codeSymOf = [&](size_t idx) -> std::string {
+        const auto& fn = module.functions[idx];
+        const std::string& uname = uniqueNames[idx];
+        if (uname == "main") return entry.empty() ? std::string("main") : entry;
+        return fn.isCoroutineBody() ? uname : ("__wrapper_" + uname);
+    };
     for (size_t i = 0; i < module.functions.size(); ++i) {
         if (inputs.interpreted[i] == UINT32_MAX) continue;
-        names.insert(moduleSymbolName(entry, "__bronze_fn_desc_" + uniqueNames[i]));
+        plan.optionalNames.insert(codeSymOf(i));
         for (const il::Function::InlineScope& s : module.functions[i].inlineScopes) {
             if (s.callee < module.functions.size() && !module.functions[s.callee].blocks.empty()) {
-                names.insert(moduleSymbolName(entry, "__bronze_fn_desc_" + uniqueNames[s.callee]));
+                plan.optionalNames.insert(codeSymOf(s.callee));
             }
         }
     }

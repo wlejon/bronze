@@ -742,7 +742,7 @@
      * the whole reason the table is keyed this way.
      *
      * Registration-only for the same reason the two above are. */ \
-    X(bronze_register_fn_sources,  BRONZE_ABI_VOID, (BRONZE_ABI_CSTR, BRONZE_ABI_U32, BRONZE_ABI_PU64, BRONZE_ABI_U32)) \
+    X(bronze_register_fn_source_map, BRONZE_ABI_VOID, (BRONZE_ABI_CVPTR, BRONZE_ABI_U32, BRONZE_ABI_CVPTR, BRONZE_ABI_U32, BRONZE_ABI_CVPTR)) \
     /* The six Math members generated code can dispatch directly: exported so a
      * call site can compare a callee's FunctionHeader::code against the symbol
      * — the code pointer is the one identity a GC that moves the function

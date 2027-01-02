@@ -599,6 +599,7 @@ std::unique_ptr<brass::Module> BrassBackend::buildMirModule(
         il2mir::TranslatorOptions::SourceFileMeta sf;
         for (size_t i = 0; i < module.functions.size(); ++i) {
             const auto& fn = module.functions[i];
+            if (fn.blocks.empty()) continue;
             if (fn.sourceFile == file && fn.sourceEnd > fn.sourceBegin &&
                 uniqueNames[i] != "main" && !fn.isCoroutineBody()) {
                 sf.entry_count++;

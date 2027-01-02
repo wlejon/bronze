@@ -7,6 +7,7 @@
 // way the code came to be in the process.
 
 #include "runtime/code_stack_maps.h"
+#include "runtime/stack_trace_packed.h"
 #include "support/deflate.h"
 
 #include <brass/gc/code_stack_maps.hpp>
@@ -28,7 +29,7 @@ namespace {
 struct Registrations {
     std::mutex mu;
     // Per registered range table, the registry tokens (unchunked, chunked).
-    std::unordered_map<const bronze_code_range*,
+    std::unordered_map<const void*,
                        std::pair<std::shared_ptr<const void>, std::shared_ptr<const void>>> tokens;
 };
 
@@ -54,29 +55,42 @@ bool inflateStackMapChunk(uint8_t codec, std::span<const uint8_t> compressed,
 
 }  // namespace
 
-void registerCodeStackMaps(const bronze_code_range* ranges, uint32_t count) {
+void registerCodeStackMaps(const void* ranges, uint32_t count) {
     if (!ranges || count == 0) return;
     Registrations& r = registrations();
     std::lock_guard<std::mutex> lock(r.mu);
     if (r.tokens.count(ranges)) return;
-    // The encoded maps stay where they are, in the image beside the code
-    // (it outlives the registration: unregisterCodeStackMaps comes first),
-    // and each is decoded only when a collection's stack walk meets its
-    // function: most of a runtime's functions never are.
     std::vector<brass::EncodedCodeStackMap> encoded;
     std::vector<brass::ChunkedCodeStackMap> chunked;
-    for (uint32_t i = 0; i < count; ++i) {
-        const bronze_code_range& range = ranges[i];
-        if (!range.stack_map || !range.code_start) continue;
-        const bool isChunked = (range.flags & BRONZE_CODE_RANGE_SM_CHUNKED) != 0;
-        if (!isChunked && range.stack_map_size == 0) continue;
-        const auto start = reinterpret_cast<uintptr_t>(range.code_start);
-        // Code whose maps its loader registered already (a JIT's).
-        if (brass::code_stack_maps_cover(start)) continue;
-        if (isChunked) {
-            chunked.push_back({start, range.code_size, range.stack_map, range.stack_map_size});
-        } else {
-            encoded.push_back({start, range.code_size, range.stack_map, range.stack_map_size});
+    if (isPackedCodeRangeCount(count)) {
+        const bronze_packed_code_table* tbl = asPackedCodeTable(ranges, count);
+        if (!tbl || tbl->sm_chunk_count == 0 || !tbl->sm_chunks) return;
+        Bcr1Bounds bounds;
+        if (!readBcr1Bounds(*tbl, bounds)) return;
+        for (uint32_t i = 0; i < tbl->range_count; ++i) {
+            const uint32_t smCi = bounds.smChunkIdx[i];
+            if (smCi == UINT32_MAX || smCi >= tbl->sm_chunk_count) continue;
+            const void* codeStart = tbl->code_addrs[i];
+            const uint8_t* chunk = tbl->sm_chunks[smCi];
+            if (!codeStart || !chunk) continue;
+            const auto start = reinterpret_cast<uintptr_t>(codeStart);
+            if (brass::code_stack_maps_cover(start)) continue;
+            chunked.push_back({start, bounds.codeSize[i], chunk, bounds.smFnIdx[i]});
+        }
+    } else {
+        const auto* flat = static_cast<const bronze_code_range*>(ranges);
+        for (uint32_t i = 0; i < count; ++i) {
+            const bronze_code_range& range = flat[i];
+            if (!range.stack_map || !range.code_start) continue;
+            const bool isChunked = (range.flags & BRONZE_CODE_RANGE_SM_CHUNKED) != 0;
+            if (!isChunked && range.stack_map_size == 0) continue;
+            const auto start = reinterpret_cast<uintptr_t>(range.code_start);
+            if (brass::code_stack_maps_cover(start)) continue;
+            if (isChunked) {
+                chunked.push_back({start, range.code_size, range.stack_map, range.stack_map_size});
+            } else {
+                encoded.push_back({start, range.code_size, range.stack_map, range.stack_map_size});
+            }
         }
     }
     if (encoded.empty() && chunked.empty()) return;
@@ -87,7 +101,7 @@ void registerCodeStackMaps(const bronze_code_range* ranges, uint32_t count) {
     if (encTok || chkTok) r.tokens.emplace(ranges, std::make_pair(std::move(encTok), std::move(chkTok)));
 }
 
-void unregisterCodeStackMaps(const bronze_code_range* ranges) {
+void unregisterCodeStackMaps(const void* ranges) {
     if (!ranges) return;
     Registrations& r = registrations();
     std::lock_guard<std::mutex> lock(r.mu);

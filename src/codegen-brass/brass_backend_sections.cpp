@@ -1,3 +1,4 @@
+#include "codegen-brass/brass_backend_bcr1.h"
 #include "codegen-brass/brass_backend_chunks.h"
 #include "codegen-brass/brass_backend_sections.h"
 
@@ -215,55 +216,6 @@ void emitIcIdentity(ObjectFile& obj, Section& roSec, int32_t roIdx, const std::s
     defineSymbol(obj, icIdentitySymbol(entrySymbol), roIdx, at, size, SymbolBinding::Global);
 }
 
-void emitSourceTextsAndEntries(ObjectFile& obj, Section& roSec, int32_t roIdx,
-                               const std::string& entrySymbol, const il::Module& module,
-                               const std::vector<std::string>& uniqueNames,
-                               const std::vector<std::vector<uint8_t>>* compressedSources) {
-    struct ActiveFile { uint16_t file; uint32_t entryCount; };
-    std::vector<ActiveFile> active;
-    // Pass 1: emit all source text blobs (1-aligned) with no interleaved padding.
-    for (uint16_t file = 0; file < module.sourceTexts.size(); ++file) {
-        // A coroutine body shares its stub's source span, and the stub is the
-        // function object `toString` is asked about; the body has no wrapper.
-        uint32_t entryCount = 0;
-        for (size_t i = 0; i < module.functions.size(); ++i) {
-            const auto& fn = module.functions[i];
-            if (fn.sourceFile == file && fn.sourceEnd > fn.sourceBegin &&
-                uniqueNames[i] != "main" && !fn.isCoroutineBody()) {
-                entryCount++;
-            }
-        }
-        if (entryCount == 0) continue;
-        active.push_back({file, entryCount});
-        const std::string textSym = moduleSymbolName(entrySymbol, "__bronze_source_text_" + std::to_string(file));
-        if (compressedSources && file < compressedSources->size() && !(*compressedSources)[file].empty()) {
-            const auto& blob = (*compressedSources)[file];
-            const size_t off = roSec.data.size();
-            roSec.emit_bytes(blob);
-            defineSymbol(obj, textSym, roIdx, off, blob.size(), SymbolBinding::Local);
-        } else {
-            emitStringSymbol(obj, roSec, roIdx, textSym, module.sourceTexts[file], SymbolBinding::Local);
-        }
-    }
-    if (active.empty()) return;
-    // Pass 2: align once and emit all 16-byte-stride source entry tables.
-    roSec.align_to(8);
-    for (const ActiveFile& af : active) {
-        const size_t entriesOffset = roSec.data.size();
-        for (size_t i = 0; i < module.functions.size(); ++i) {
-            const auto& fn = module.functions[i];
-            if (fn.sourceFile != af.file || fn.sourceEnd <= fn.sourceBegin ||
-                uniqueNames[i] == "main" || fn.isCoroutineBody()) continue;
-            emitPointer(roSec, "__wrapper_" + uniqueNames[i]);
-            const uint64_t span = (static_cast<uint64_t>(fn.sourceBegin) << 32) |
-                                  static_cast<uint64_t>(fn.sourceEnd - fn.sourceBegin);
-            roSec.emit64(span);
-        }
-        defineSymbol(obj, moduleSymbolName(entrySymbol, "__bronze_source_entries_" + std::to_string(af.file)),
-                     roIdx, entriesOffset, af.entryCount * 16, SymbolBinding::Local);
-    }
-}
-
 void emitFileStrings(ObjectFile& obj, Section& roSec, int32_t roIdx,
                      const std::string& entrySymbol, const std::vector<std::string>& sourceFiles) {
     emitStringSymbol(obj, roSec, roIdx, moduleSymbolName(entrySymbol, "__bronze_file_str_empty"), "");
@@ -274,90 +226,9 @@ void emitFileStrings(ObjectFile& obj, Section& roSec, int32_t roIdx,
     }
 }
 
-std::unordered_map<std::string, std::string> emitFunctionDescriptors(
-    ObjectFile& obj, Section& roSec, int32_t roIdx,
-    const std::string& entrySymbol, const il::Module& module,
-    const std::vector<std::string>& uniqueNames) {
-    const std::vector<LineTable>& lineTables = module.lineTables;
-    std::unordered_map<std::string, std::string> fnToDesc;
-
-    struct PendingDesc { size_t index; std::string nameSym; };
-    std::vector<PendingDesc> pending;
-    pending.reserve(module.functions.size());
-    // Pass 1: emit all function name strings contiguously (1-aligned).
-    for (size_t i = 0; i < module.functions.size(); ++i) {
-        const auto& fn = module.functions[i];
-        if (fn.blocks.empty()) continue;
-
-        // A coroutine body is named in a stack trace as the function it is
-        // the body of.
-        std::string_view logicalName = fn.name;
-        if (fn.isCoroutineBody() && logicalName.size() > 5 &&
-            logicalName.substr(logicalName.size() - 5) == ".body") {
-            logicalName.remove_suffix(5);
-        }
-        std::string_view nameStr;
-        if (!fn.displayName.empty()) {
-            nameStr = fn.displayName;
-        } else if (uniqueNames[i] == "main" || logicalName == "main" ||
-                   (fn.descFlags & BRONZE_FN_DESC_TOPLEVEL) != 0) {
-            nameStr = "";
-        } else if (logicalName.rfind("__anon_fn", 0) == 0) {
-            nameStr = "<anonymous>";
-        } else {
-            nameStr = logicalName;
-        }
-
-        std::string nameSymName = moduleSymbolName(entrySymbol, "__bronze_fn_name_" + uniqueNames[i]);
-        emitStringSymbol(obj, roSec, roIdx, nameSymName, nameStr);
-        pending.push_back({i, std::move(nameSymName)});
-    }
-    // Pass 2: align once and emit all 40-byte descriptors back-to-back.
-    roSec.align_to(8);
-    for (const PendingDesc& pd : pending) {
-        const size_t i = pd.index;
-        const auto& fn = module.functions[i];
-        const std::string fileSymName = (fn.sourceFile < module.sourceFiles.size())
-                                            ? moduleSymbolName(entrySymbol, "__bronze_file_str_" + std::to_string(fn.sourceFile))
-                                            : moduleSymbolName(entrySymbol, "__bronze_file_str_empty");
-
-        uint32_t line = 1;
-        uint32_t col = 1;
-        if (fn.sourceFile < lineTables.size()) {
-            const SourceBuffer::LineCol lc = lineTables[fn.sourceFile].lineCol(fn.sourceBegin);
-            line = lc.line;
-            col = lc.column;
-        }
-
-        const size_t descOffset = roSec.data.size();
-        emitPointer(roSec, pd.nameSym);
-        emitPointer(roSec, fileSymName);
-        roSec.emit32(line);
-        roSec.emit32(col);
-        roSec.emit32(fn.descFlags);
-        roSec.emit32(0);  // the padding before `code`
-        // A coroutine body is entered only by brass's resume, never through a
-        // call wrapper, so its descriptor names the body itself.
-        emitPointer(roSec, (uniqueNames[i] == "main")
-                               ? (entrySymbol.empty() ? "main" : entrySymbol)
-                               : fn.isCoroutineBody() ? uniqueNames[i]
-                                                      : ("__wrapper_" + uniqueNames[i]));
-
-        const std::string descSym = moduleSymbolName(entrySymbol, "__bronze_fn_desc_" + uniqueNames[i]);
-        defineSymbol(obj, descSym, roIdx, descOffset, 40, SymbolBinding::Global);
-
-        const std::string fnName = (uniqueNames[i] == "main")
-                                       ? (entrySymbol.empty() ? "main" : entrySymbol)
-                                       : uniqueNames[i];
-        fnToDesc[fnName] = descSym;
-    }
-
-    return fnToDesc;
-}
-
 namespace {
 
-// One code range's inline frames (bronze_inline_frame), built from the brass
+// One code range's inline frames (PackedInlineFrame), built from the brass
 // inlined scopes its line entries name. A scope whose callee has no function
 // descriptor (a runtime-internal function brass's own inliner moved) names no
 // frame: its positions are reported as its call's, in the frame around it,
@@ -366,23 +237,22 @@ namespace {
 class InlineFrameTable {
 public:
     struct Frame {
-        std::string desc;
+        uint32_t descIdx = 0;
         brass::DebugLoc call;
         uint32_t parent = 0;
     };
 
-    InlineFrameTable(const brass::DebugContext& ctx, const std::unordered_map<std::string, std::string>& fnToDesc)
-        : ctx_(ctx), fnToDesc_(fnToDesc) {}
+    InlineFrameTable(const brass::DebugContext& ctx, const std::unordered_map<std::string, uint32_t>& fnToDescIdx)
+        : ctx_(ctx), fnToDescIdx_(fnToDescIdx) {}
 
     // Rewrites `loc` past any scope with no descriptor and answers the frame
     // (1-based into frames(), 0 for the range's own code) it is a position of.
     uint32_t frameOf(brass::DebugLoc& loc) {
         uint32_t sid = loc.inlined_at_id;
-        // Bounded by the scope count: a parent id is always an earlier scope.
         for (size_t guard = 0; sid != 0 && guard <= ctx_.inlined_scopes().size(); ++guard) {
             const brass::InlinedScope* scope = ctx_.get_inlined_scope(sid);
             if (!scope) return 0;
-            if (fnToDesc_.count(scope->callee_name)) return frameFor(sid);
+            if (fnToDescIdx_.count(scope->callee_name)) return frameFor(sid);
             loc = scope->callsite_loc;
             sid = scope->parent_inlined_at_id;
         }
@@ -398,14 +268,14 @@ private:
         brass::DebugLoc call = scope->callsite_loc;
         call.inlined_at_id = scope->parent_inlined_at_id;
         const uint32_t parent = frameOf(call);
-        frames_.push_back(Frame{fnToDesc_.at(scope->callee_name), call, parent});
+        frames_.push_back(Frame{fnToDescIdx_.at(scope->callee_name), call, parent});
         const uint32_t index = static_cast<uint32_t>(frames_.size());
         local_.emplace(sid, index);
         return index;
     }
 
     const brass::DebugContext& ctx_;
-    const std::unordered_map<std::string, std::string>& fnToDesc_;
+    const std::unordered_map<std::string, uint32_t>& fnToDescIdx_;
     std::unordered_map<uint32_t, uint32_t> local_;
     std::vector<Frame> frames_;
 };
@@ -426,18 +296,13 @@ std::string twinFunctionName(std::string_view name) {
 void emitPcTablesAndCodeRanges(
     ObjectFile& obj, Section& roSec, int32_t roIdx,
     const std::string& entrySymbol, const std::vector<std::string>& sourceFiles,
-    const std::unordered_map<std::string, std::string>& fnToDesc,
+    const PackedDescTable& descs,
     const std::unordered_set<std::string>& stubs, support::PhaseTimer& timer) {
     std::unordered_map<std::string, const brass::FunctionDebugTable*> debugTableMap;
     for (const auto& dt : obj.debug_tables) {
         debugTableMap[dt.function_name()] = &dt;
     }
 
-    // The module's file table, which every code range points at and a pc
-    // entry's `file` indexes (bronze_pc_entry): the file strings of
-    // emitFileStrings, in il::Module::sourceFiles order. A line entry's
-    // debug-context file id maps to its index here; one that names no source
-    // file is BRONZE_PC_FILE_DESC, the descriptor's file.
     std::unordered_map<uint32_t, uint32_t> fileIdToIndex;
     for (size_t f = 0; f < sourceFiles.size(); ++f) {
         const uint32_t id = obj.debug_context.get_file_id(sourceFiles[f]);
@@ -458,7 +323,6 @@ void emitPcTablesAndCodeRanges(
         auto itFile = fileIdToIndex.find(fileId);
         return itFile != fileIdToIndex.end() ? itFile->second : BRONZE_PC_FILE_DESC;
     };
-    std::unordered_map<std::string, std::pair<std::string, uint32_t>> fnToInlineFrames;
     struct EncodedPcEntry {
         bool hasTable = false;
         uint32_t entryCount = 0;
@@ -472,7 +336,7 @@ void emitPcTablesAndCodeRanges(
         auto itDt = debugTableMap.find(cfi.name);
         if (itDt == debugTableMap.end() || itDt->second->line_entries().empty()) return;
         const auto& entries = itDt->second->line_entries();
-        InlineFrameTable frames(obj.debug_context, fnToDesc);
+        InlineFrameTable frames(obj.debug_context, descs.fnToDescIdx);
         std::vector<bronze_pc_entry> pcs;
         pcs.reserve(entries.size());
         for (const auto& le : entries) {
@@ -493,90 +357,66 @@ void emitPcTablesAndCodeRanges(
     } else {
         for (size_t i = 0; i < fnCount; ++i) encodePcFor(i);
     }
-    // Pass 1: emit deduped, deflate-compressed PCTZ pc table chunks (4-aligned).
     std::vector<PcTableChunkInput> pcInputs;
     pcInputs.reserve(fnCount);
     for (size_t idx = 0; idx < fnCount; ++idx) {
         if (!pcResults[idx].hasTable) continue;
         pcInputs.push_back({obj.functions[idx].name, std::move(pcResults[idx].encoded), pcResults[idx].entryCount});
     }
-    const auto fnToPcTable = emitChunkedPcTables(obj, roSec, roIdx, entrySymbol, pcInputs);
+    const ChunkTable pcChunks = emitChunkedPcTables(obj, roSec, roIdx, entrySymbol, pcInputs);
     pcInputs.clear();
-    // Pass 2: align once and emit all 24-byte-stride inline frame tables.
-    roSec.align_to(8);
+
+    std::vector<PackedInlineFrame> allInlineFrames;
+    std::unordered_map<std::string, std::pair<uint32_t, uint32_t>> fnToInlineRange;
     for (size_t idx = 0; idx < fnCount; ++idx) {
         if (!pcResults[idx].hasTable || pcResults[idx].frames.empty()) continue;
-        const auto& cfi = obj.functions[idx];
-        const size_t inlOff = roSec.data.size();
+        const uint32_t off = static_cast<uint32_t>(allInlineFrames.size());
+        const uint32_t cnt = static_cast<uint32_t>(pcResults[idx].frames.size());
         for (const auto& f : pcResults[idx].frames) {
-            emitPointer(roSec, f.desc);
-            roSec.emit32(f.call.line);
-            roSec.emit32(f.call.column);
-            roSec.emit32(fileIndex(f.call.file_id));
-            roSec.emit32(f.parent);
+            allInlineFrames.push_back({f.descIdx, f.call.line, f.call.column, fileIndex(f.call.file_id), f.parent});
         }
-        std::string inlSym = moduleSymbolName(entrySymbol, "__bronze_inline_frames_" + cfi.name);
-        defineSymbol(obj, inlSym, roIdx, inlOff, pcResults[idx].frames.size() * sizeof(bronze_inline_frame),
-                     SymbolBinding::Local);
-        fnToInlineFrames[cfi.name] = {std::move(inlSym), static_cast<uint32_t>(pcResults[idx].frames.size())};
+        fnToInlineRange[obj.functions[idx].name] = {off, cnt};
     }
     timer.mark("pc tables");
 
-    // Deduped, deflate-compressed BSMZ stack map chunks (4-aligned), inflated
-    // lazily per chunk by brass's code stack map registry.
-    const auto fnToStackMap = emitChunkedStackMaps(obj, roSec, roIdx, entrySymbol);
+    const ChunkTable smChunks = emitChunkedStackMaps(obj, roSec, roIdx, entrySymbol);
     timer.mark("stack maps");
 
-    const std::string codeRangesSymbol = (entrySymbol == "bronze_main")
-                                             ? "bronze_object_code_ranges"
-                                             : (entrySymbol + "_code_ranges");
-    const std::string codeRangeCountSymbol = (entrySymbol == "bronze_main")
-                                                 ? "bronze_object_code_range_count"
-                                                 : (entrySymbol + "_code_range_count");
-
-    roSec.align_to(4);
-    const size_t countOff = roSec.data.size();
-    roSec.emit32(static_cast<uint32_t>(obj.functions.size()));
-    defineSymbol(obj, codeRangeCountSymbol, roIdx, countOff, sizeof(uint32_t), SymbolBinding::Global);
-
-    roSec.align_to(8);
-    const size_t rangesOff = roSec.data.size();
+    std::vector<PackedRangeInput> ranges;
+    ranges.reserve(obj.functions.size());
     for (const auto& cfi : obj.functions) {
-        emitPointer(roSec, cfi.name);
-        roSec.emit32(static_cast<uint32_t>(cfi.text_size));
-        auto itPc = fnToPcTable.find(cfi.name);
-        const bool hasPc = itPc != fnToPcTable.end();
-        roSec.emit32(hasPc ? itPc->second.fnIndex : 0u);
-        // A resume twin is the function it finishes: the frame a stack walk
-        // passes over at the twin's caller, as it does the speculated
-        // function's. A cold split tail belongs to the same descriptor and
-        // inherits its twin/stub classification from `cold_parent`.
+        auto itPc = pcChunks.refs.find(cfi.name);
+        const bool hasPc = itPc != pcChunks.refs.end();
         const std::string_view logicalName =
             cfi.cold_parent.empty() ? std::string_view(cfi.name) : std::string_view(cfi.cold_parent);
         const bool twin = isResumeTwinName(logicalName);
-        // An interpreted function's stub is no frame of its own: the frame
-        // is the companion's code it calls (cold_companion.h).
         const bool isStub = stubs.count(cfi.name) || stubs.count(std::string(logicalName));
-        auto itDesc = isStub ? fnToDesc.end()
-                             : fnToDesc.find(twin ? twinFunctionName(logicalName) : std::string(logicalName));
-        emitPointer(roSec, itDesc != fnToDesc.end() ? itDesc->second : "");
-        emitPointer(roSec, hasPc ? itPc->second.sym : "");
-        emitPointer(roSec, sourceFiles.empty() ? "" : filesSym);
-        roSec.emit32(static_cast<uint32_t>(sourceFiles.size()));
-        auto itMap = fnToStackMap.find(cfi.name);
-        const bool hasSm = itMap != fnToStackMap.end();
-        roSec.emit32(hasSm ? itMap->second.fnIndex : 0u);
-        emitPointer(roSec, hasSm ? itMap->second.sym : "");
-        auto itInl = fnToInlineFrames.find(cfi.name);
-        emitPointer(roSec, itInl != fnToInlineFrames.end() ? itInl->second.first : "");
-        roSec.emit32(itInl != fnToInlineFrames.end() ? itInl->second.second : 0);
-        const uint32_t flags = (twin ? BRONZE_CODE_RANGE_TWIN : 0u) |
-                               (hasPc ? BRONZE_CODE_RANGE_PC_CHUNKED : 0u) |
-                               (hasSm ? BRONZE_CODE_RANGE_SM_CHUNKED : 0u);
-        roSec.emit32(flags);
+        auto itDesc = isStub ? descs.fnToDescIdx.end()
+                             : descs.fnToDescIdx.find(twin ? twinFunctionName(logicalName) : std::string(logicalName));
+        const bool hasDesc = itDesc != descs.fnToDescIdx.end();
+        auto itMap = smChunks.refs.find(cfi.name);
+        const bool hasSm = itMap != smChunks.refs.end();
+        auto itInl = fnToInlineRange.find(cfi.name);
+        const bool hasInl = itInl != fnToInlineRange.end();
+        // Drop wrappers and leaf thunks that carry neither a descriptor nor
+        // debug info nor a live GC stack map.
+        if (!hasDesc && !hasPc && !hasSm && !hasInl) continue;
+
+        PackedRangeInput r;
+        r.codeSym = cfi.name;
+        r.codeSize = static_cast<uint32_t>(cfi.text_size);
+        r.descIdx = hasDesc ? itDesc->second : UINT32_MAX;
+        r.pcChunkIdx = hasPc ? itPc->second.chunkIndex : UINT32_MAX;
+        r.pcFnIdx = hasPc ? itPc->second.fnIndex : 0u;
+        r.smChunkIdx = hasSm ? itMap->second.chunkIndex : UINT32_MAX;
+        r.smFnIdx = hasSm ? itMap->second.fnIndex : 0u;
+        r.inlOff = hasInl ? itInl->second.first : 0u;
+        r.inlCnt = hasInl ? itInl->second.second : 0u;
+        r.flags = (twin ? BRONZE_CODE_RANGE_TWIN : 0u);
+        ranges.push_back(std::move(r));
     }
-    defineSymbol(obj, codeRangesSymbol, roIdx, rangesOff,
-                 obj.functions.size() * sizeof(bronze_code_range), SymbolBinding::Global);
+    emitPackedCodeTable(obj, roSec, roIdx, entrySymbol, filesSym, static_cast<uint32_t>(sourceFiles.size()),
+                        descs, pcChunks, smChunks, allInlineFrames, ranges);
     timer.mark("code ranges");
 }
 
@@ -936,19 +776,19 @@ void emitBronzeSections(ObjectFile& obj, const brass::Target& target, const Sect
     emitIcIdentity(obj, roSec, roIdx, entrySymbol, in.module, in.slowArmed != nullptr);
     emitShapeCellKeys(obj, roSec, roIdx, entrySymbol, in.module);
     emitNumberSlotKeys(obj, roSec, roIdx, entrySymbol, in.module);
-    if (in.emitSourceEntries) {
-        emitSourceTextsAndEntries(obj, roSec, roIdx, entrySymbol, in.module, in.uniqueNames, in.compressedSources);
-    }
     emitFileStrings(obj, roSec, roIdx, entrySymbol, in.module.sourceFiles);
     const DeoptSites deopt = collectDeoptSites(in.module, in.uniqueNames);
     if (!deopt.sites.empty()) {
-        emitStringSymbol(obj, roSec, roIdx, moduleSymbolName(entrySymbol, "__bronze_deopt_sites"), deopt.text);
+        emitDeflatedDeoptSites(obj, roSec, roIdx, entrySymbol, deopt.text);
     }
     timer.mark("ro tables");
 
-    const auto fnToDesc = in.emitDescriptors
-                              ? emitFunctionDescriptors(obj, roSec, roIdx, entrySymbol, in.module, in.uniqueNames)
-                              : std::unordered_map<std::string, std::string>{};
+    const PackedDescTable descs = in.emitDescriptors
+                                      ? collectFunctionDescriptors(entrySymbol, in.module, in.uniqueNames)
+                                      : PackedDescTable{};
+    if (in.emitSourceEntries && in.emitDescriptors) {
+        emitPackedSourceMap(obj, roSec, roIdx, entrySymbol, in.module, in.uniqueNames, in.compressedSources, descs);
+    }
     timer.mark("descriptors");
 
     std::unordered_set<std::string> stubs;
@@ -957,7 +797,7 @@ void emitBronzeSections(ObjectFile& obj, const brass::Target& target, const Sect
             if ((*in.interpreted)[i] != UINT32_MAX) stubs.insert(in.uniqueNames[i]);
         }
     }
-    emitPcTablesAndCodeRanges(obj, roSec, roIdx, entrySymbol, in.module.sourceFiles, fnToDesc, stubs, timer);
+    emitPcTablesAndCodeRanges(obj, roSec, roIdx, entrySymbol, in.module.sourceFiles, descs, stubs, timer);
 
     std::vector<std::string> entryCells;
     for (const uint32_t s : deopt.retirable) entryCells.push_back(in.uniqueNames[s]);

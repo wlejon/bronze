@@ -395,6 +395,53 @@ typedef struct bronze_code_range {
 #define BRONZE_CODE_RANGE_PC_CHUNKED 2u
 #define BRONZE_CODE_RANGE_SM_CHUNKED 4u
 
+#define BRONZE_CODE_RANGE_COUNT_PACKED 0x80000000u
+#define BRONZE_PACKED_CODE_TABLE_MAGIC 0x31524342u /* "BCR1" */
+#define BRONZE_PACKED_CODE_TABLE_VER   1u
+
+/*
+ * Packed AOT code-range and debug metadata table (BCR1). Emitted at
+ * `<entry>_code_ranges` / `bronze_object_code_ranges` when
+ * `<entry>_code_range_count` carries BRONZE_CODE_RANGE_COUNT_PACKED
+ * (low 31 bits = range_count). Keeps only `.text` entry pointers and the
+ * deduplicated file / chunk pointer tables as relocations; all other links
+ * are dense uint32_t indices inside deflated SoA blobs.
+ *
+ * `bounds_blob` (inflated once at registration):
+ *   u32 code_size[range_count]
+ *   u32 sm_chunk_idx[range_count]   (UINT32_MAX = none)
+ *   u32 sm_fn_idx[range_count]
+ *
+ * `debug_blob` (inflated lazily on first stack trace / profiler lookup):
+ *   u32 name_pool_bytes, u32 inline_frame_count
+ *   char name_pool[name_pool_bytes] (NUL-terminated; offset 0 is "")
+ *   desc SoA [desc_count]: name_off, file_idx, def_line, def_col, flags
+ *   inline_frame SoA [inline_frame_count]: desc_idx, line, col, file_idx, parent
+ *   range debug SoA [range_count]: desc_idx, pc_chunk_idx, pc_fn_idx,
+ *                                  inl_off, inl_cnt, flags
+ */
+typedef struct bronze_packed_code_table {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t range_count;
+    uint32_t desc_count;
+    uint32_t file_count;
+    uint32_t pc_chunk_count;
+    uint32_t sm_chunk_count;
+    uint32_t bounds_raw_size;
+    uint32_t bounds_comp_size; /* 0 = raw, >0 = raw deflate */
+    uint32_t debug_raw_size;
+    uint32_t debug_comp_size;  /* 0 = raw, >0 = raw deflate */
+    uint32_t reserved;
+    const void* const* code_addrs;
+    const void* const* desc_codes;
+    const char* const* files;
+    const uint8_t* const* pc_chunks;
+    const uint8_t* const* sm_chunks;
+    const uint8_t* bounds_blob;
+    const uint8_t* debug_blob;
+} bronze_packed_code_table;
+
 /*
  * The per-thread ABI data block: every mutable word generated code shares
  * with the runtime, one instance per OS thread, fetched once per compiled

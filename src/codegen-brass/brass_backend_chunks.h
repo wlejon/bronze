@@ -11,7 +11,13 @@ namespace bronze::codegen {
 
 struct ChunkRef {
     std::string sym;
+    uint32_t chunkIndex = 0;
     uint32_t fnIndex = 0;
+};
+
+struct ChunkTable {
+    std::vector<std::string> chunkSyms;
+    std::unordered_map<std::string, ChunkRef> refs;
 };
 
 struct PcTableChunkInput {
@@ -20,11 +26,11 @@ struct PcTableChunkInput {
     uint32_t entryCount = 0;
 };
 
-std::unordered_map<std::string, ChunkRef> emitChunkedPcTables(
+ChunkTable emitChunkedPcTables(
     brass::object::ObjectFile& obj, brass::object::Section& roSec, int32_t roIdx,
     const std::string& entrySymbol, const std::vector<PcTableChunkInput>& items);
 
-std::unordered_map<std::string, ChunkRef> emitChunkedStackMaps(
+ChunkTable emitChunkedStackMaps(
     brass::object::ObjectFile& obj, brass::object::Section& roSec, int32_t roIdx,
     const std::string& entrySymbol);
 

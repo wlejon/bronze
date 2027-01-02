@@ -1,0 +1,390 @@
+#include "codegen-brass/brass_backend_bcr1.h"
+
+#include "abi/bronze_abi.h"
+#include "codegen-brass/brass_backend_sections.h"
+#include "support/deflate.h"
+
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace bronze::codegen {
+
+namespace {
+
+using brass::object::ObjectFile;
+using brass::object::RelocKind;
+using brass::object::Section;
+using brass::object::SymbolBinding;
+using brass::object::SymbolType;
+
+void defineSym(ObjectFile& obj, std::string name, int32_t sectionIndex,
+               size_t off, size_t size, SymbolBinding binding) {
+    obj.add_symbol({std::move(name), sectionIndex, off, size, binding, SymbolType::Object});
+}
+
+void emitPtr(Section& sec, const std::string& sym) {
+    if (!sym.empty()) {
+        sec.relocations.push_back({sec.data.size(), RelocKind::Abs64, sym, 0});
+    }
+    sec.emit64(0);
+}
+
+void appendU32Le(std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back(static_cast<uint8_t>(v & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
+}
+
+struct MaybeCompressed {
+    uint32_t rawSize = 0;
+    uint32_t compSize = 0;  // 0 = stored raw
+    std::vector<uint8_t> bytes;
+};
+
+MaybeCompressed deflateIfSmaller(std::vector<uint8_t> raw) {
+    MaybeCompressed out;
+    if (raw.empty() || raw.size() > std::numeric_limits<uint32_t>::max()) {
+        out.rawSize = static_cast<uint32_t>(raw.size());
+        out.bytes = std::move(raw);
+        return out;
+    }
+    out.rawSize = static_cast<uint32_t>(raw.size());
+    std::vector<uint8_t> comp = support::deflate::deflateRaw(raw.data(), raw.size());
+    if (!comp.empty() && comp.size() < raw.size() && comp.size() <= std::numeric_limits<uint32_t>::max()) {
+        out.compSize = static_cast<uint32_t>(comp.size());
+        out.bytes = std::move(comp);
+    } else {
+        out.compSize = 0;
+        out.bytes = std::move(raw);
+    }
+    return out;
+}
+
+std::string emitPtrArray(ObjectFile& obj, Section& roSec, int32_t roIdx,
+                         const std::string& symName, const std::vector<std::string>& syms) {
+    if (syms.empty()) return {};
+    roSec.align_to(8);
+    const size_t off = roSec.data.size();
+    for (const std::string& s : syms) emitPtr(roSec, s);
+    defineSym(obj, symName, roIdx, off, syms.size() * sizeof(void*), SymbolBinding::Local);
+    return symName;
+}
+
+std::string emitBlob(ObjectFile& obj, Section& roSec, int32_t roIdx,
+                     const std::string& symName, const std::vector<uint8_t>& bytes) {
+    if (bytes.empty()) return {};
+    roSec.align_to(4);
+    const size_t off = roSec.data.size();
+    roSec.emit_bytes(bytes);
+    defineSym(obj, symName, roIdx, off, bytes.size(), SymbolBinding::Local);
+    return symName;
+}
+
+}  // namespace
+
+PackedDescTable collectFunctionDescriptors(const std::string& entrySymbol,
+                                           const il::Module& module,
+                                           const std::vector<std::string>& uniqueNames) {
+    PackedDescTable out;
+    out.namePool.push_back('\0');
+    out.nameOffsets.emplace("", 0u);
+    out.nameOff.reserve(module.functions.size());
+    out.fileIdx.reserve(module.functions.size());
+    out.defLine.reserve(module.functions.size());
+    out.defCol.reserve(module.functions.size());
+    out.flags.reserve(module.functions.size());
+    out.codeSyms.reserve(module.functions.size());
+
+    const std::vector<LineTable>& lineTables = module.lineTables;
+    for (size_t i = 0; i < module.functions.size(); ++i) {
+        const auto& fn = module.functions[i];
+        if (fn.blocks.empty()) continue;
+
+        std::string_view logicalName = fn.name;
+        if (fn.isCoroutineBody() && logicalName.size() > 5 &&
+            logicalName.substr(logicalName.size() - 5) == ".body") {
+            logicalName.remove_suffix(5);
+        }
+        std::string_view nameStr;
+        if (!fn.displayName.empty()) {
+            nameStr = fn.displayName;
+        } else if (uniqueNames[i] == "main" || logicalName == "main" ||
+                   (fn.descFlags & BRONZE_FN_DESC_TOPLEVEL) != 0) {
+            nameStr = "";
+        } else if (logicalName.rfind("__anon_fn", 0) == 0) {
+            nameStr = "<anonymous>";
+        } else {
+            nameStr = logicalName;
+        }
+
+        uint32_t nameOffset = 0;
+        if (!nameStr.empty()) {
+            auto [it, inserted] = out.nameOffsets.emplace(std::string(nameStr),
+                                                          static_cast<uint32_t>(out.namePool.size()));
+            if (inserted) {
+                out.namePool.append(nameStr.data(), nameStr.size());
+                out.namePool.push_back('\0');
+            }
+            nameOffset = it->second;
+        }
+
+        uint32_t line = 1;
+        uint32_t col = 1;
+        if (fn.sourceFile < lineTables.size()) {
+            const SourceBuffer::LineCol lc = lineTables[fn.sourceFile].lineCol(fn.sourceBegin);
+            line = lc.line;
+            col = lc.column;
+        }
+
+        const uint32_t fileIndex =
+            (fn.sourceFile < module.sourceFiles.size()) ? static_cast<uint32_t>(fn.sourceFile) : UINT32_MAX;
+        std::string codeSym = (uniqueNames[i] == "main")
+                                  ? (entrySymbol.empty() ? std::string("main") : entrySymbol)
+                                  : fn.isCoroutineBody() ? uniqueNames[i]
+                                                         : ("__wrapper_" + uniqueNames[i]);
+
+        const uint32_t idx = static_cast<uint32_t>(out.codeSyms.size());
+        out.nameOff.push_back(nameOffset);
+        out.fileIdx.push_back(fileIndex);
+        out.defLine.push_back(line);
+        out.defCol.push_back(col);
+        out.flags.push_back(fn.descFlags);
+        out.codeSyms.push_back(std::move(codeSym));
+
+        const std::string fnName = (uniqueNames[i] == "main")
+                                       ? (entrySymbol.empty() ? std::string("main") : entrySymbol)
+                                       : uniqueNames[i];
+        out.fnToDescIdx[fnName] = idx;
+        out.uniqueNameToDescIdx[uniqueNames[i]] = idx;
+    }
+    return out;
+}
+
+void emitPackedCodeTable(ObjectFile& obj, Section& roSec, int32_t roIdx,
+                         const std::string& entrySymbol, const std::string& filesSym,
+                         uint32_t fileCount, const PackedDescTable& descs,
+                         const ChunkTable& pcChunks, const ChunkTable& smChunks,
+                         const std::vector<PackedInlineFrame>& inlineFrames,
+                         const std::vector<PackedRangeInput>& ranges) {
+    const std::string codeRangesSymbol = (entrySymbol == "bronze_main")
+                                             ? "bronze_object_code_ranges"
+                                             : (entrySymbol + "_code_ranges");
+    const std::string codeRangeCountSymbol = (entrySymbol == "bronze_main")
+                                                 ? "bronze_object_code_range_count"
+                                                 : (entrySymbol + "_code_range_count");
+
+    if (ranges.empty()) {
+        roSec.align_to(4);
+        const size_t countOff = roSec.data.size();
+        roSec.emit32(0);
+        defineSym(obj, codeRangeCountSymbol, roIdx, countOff, sizeof(uint32_t), SymbolBinding::Global);
+        roSec.align_to(8);
+        const size_t rangesOff = roSec.data.size();
+        defineSym(obj, codeRangesSymbol, roIdx, rangesOff, 0, SymbolBinding::Global);
+        return;
+    }
+
+    const uint32_t rangeCount = static_cast<uint32_t>(ranges.size());
+    const uint32_t descCount = static_cast<uint32_t>(descs.codeSyms.size());
+    const uint32_t inlCount = static_cast<uint32_t>(inlineFrames.size());
+
+    // Build bounds_blob (SoA: code_size[R], sm_chunk_idx[R], sm_fn_idx[R]).
+    std::vector<uint8_t> boundsRaw;
+    boundsRaw.reserve(static_cast<size_t>(rangeCount) * 12u);
+    for (const auto& r : ranges) appendU32Le(boundsRaw, r.codeSize);
+    for (const auto& r : ranges) appendU32Le(boundsRaw, r.smChunkIdx);
+    for (const auto& r : ranges) appendU32Le(boundsRaw, r.smFnIdx);
+    const MaybeCompressed boundsBlob = deflateIfSmaller(std::move(boundsRaw));
+
+    // Build debug_blob (SoA: header, name_pool, descs, inline_frames, range debug).
+    std::vector<uint8_t> debugRaw;
+    const size_t estDebug = 8u + descs.namePool.size() +
+                            static_cast<size_t>(descCount) * 20u +
+                            static_cast<size_t>(inlCount) * 20u +
+                            static_cast<size_t>(rangeCount) * 24u;
+    debugRaw.reserve(estDebug);
+    appendU32Le(debugRaw, static_cast<uint32_t>(descs.namePool.size()));
+    appendU32Le(debugRaw, inlCount);
+    debugRaw.insert(debugRaw.end(),
+                    reinterpret_cast<const uint8_t*>(descs.namePool.data()),
+                    reinterpret_cast<const uint8_t*>(descs.namePool.data()) + descs.namePool.size());
+    for (uint32_t v : descs.nameOff) appendU32Le(debugRaw, v);
+    for (uint32_t v : descs.fileIdx) appendU32Le(debugRaw, v);
+    for (uint32_t v : descs.defLine) appendU32Le(debugRaw, v);
+    for (uint32_t v : descs.defCol) appendU32Le(debugRaw, v);
+    for (uint32_t v : descs.flags) appendU32Le(debugRaw, v);
+    for (const auto& f : inlineFrames) appendU32Le(debugRaw, f.descIdx);
+    for (const auto& f : inlineFrames) appendU32Le(debugRaw, f.line);
+    for (const auto& f : inlineFrames) appendU32Le(debugRaw, f.col);
+    for (const auto& f : inlineFrames) appendU32Le(debugRaw, f.fileIdx);
+    for (const auto& f : inlineFrames) appendU32Le(debugRaw, f.parent);
+    for (const auto& r : ranges) appendU32Le(debugRaw, r.descIdx);
+    for (const auto& r : ranges) appendU32Le(debugRaw, r.pcChunkIdx);
+    for (const auto& r : ranges) appendU32Le(debugRaw, r.pcFnIdx);
+    for (const auto& r : ranges) appendU32Le(debugRaw, r.inlOff);
+    for (const auto& r : ranges) appendU32Le(debugRaw, r.inlCnt);
+    for (const auto& r : ranges) appendU32Le(debugRaw, r.flags);
+    const MaybeCompressed debugBlob = deflateIfSmaller(std::move(debugRaw));
+
+    std::vector<std::string> codeAddrs;
+    codeAddrs.reserve(rangeCount);
+    for (const auto& r : ranges) codeAddrs.push_back(r.codeSym);
+
+    const std::string codeAddrsSym = emitPtrArray(
+        obj, roSec, roIdx, moduleSymbolName(entrySymbol, "__bronze_packed_code_addrs"), codeAddrs);
+    const std::string descCodesSym = emitPtrArray(
+        obj, roSec, roIdx, moduleSymbolName(entrySymbol, "__bronze_packed_desc_codes"), descs.codeSyms);
+    const std::string pcChunksSym = emitPtrArray(
+        obj, roSec, roIdx, moduleSymbolName(entrySymbol, "__bronze_pc_chunks"), pcChunks.chunkSyms);
+    const std::string smChunksSym = emitPtrArray(
+        obj, roSec, roIdx, moduleSymbolName(entrySymbol, "__bronze_sm_chunks"), smChunks.chunkSyms);
+    const std::string boundsSym = emitBlob(
+        obj, roSec, roIdx, moduleSymbolName(entrySymbol, "__bronze_packed_bounds"), boundsBlob.bytes);
+    const std::string debugSym = emitBlob(
+        obj, roSec, roIdx, moduleSymbolName(entrySymbol, "__bronze_packed_debug"), debugBlob.bytes);
+
+    roSec.align_to(4);
+    const size_t countOff = roSec.data.size();
+    roSec.emit32(rangeCount | BRONZE_CODE_RANGE_COUNT_PACKED);
+    defineSym(obj, codeRangeCountSymbol, roIdx, countOff, sizeof(uint32_t), SymbolBinding::Global);
+
+    roSec.align_to(8);
+    const size_t tableOff = roSec.data.size();
+    roSec.emit32(BRONZE_PACKED_CODE_TABLE_MAGIC);
+    roSec.emit32(BRONZE_PACKED_CODE_TABLE_VER);
+    roSec.emit32(rangeCount);
+    roSec.emit32(descCount);
+    roSec.emit32(fileCount);
+    roSec.emit32(static_cast<uint32_t>(pcChunks.chunkSyms.size()));
+    roSec.emit32(static_cast<uint32_t>(smChunks.chunkSyms.size()));
+    roSec.emit32(boundsBlob.rawSize);
+    roSec.emit32(boundsBlob.compSize);
+    roSec.emit32(debugBlob.rawSize);
+    roSec.emit32(debugBlob.compSize);
+    roSec.emit32(0);  // reserved
+    emitPtr(roSec, codeAddrsSym);
+    emitPtr(roSec, descCodesSym);
+    emitPtr(roSec, fileCount > 0 ? filesSym : std::string{});
+    emitPtr(roSec, pcChunksSym);
+    emitPtr(roSec, smChunksSym);
+    emitPtr(roSec, boundsSym);
+    emitPtr(roSec, debugSym);
+    defineSym(obj, codeRangesSymbol, roIdx, tableOff, sizeof(bronze_packed_code_table),
+              SymbolBinding::Global);
+}
+
+void emitDeflatedDeoptSites(ObjectFile& obj, Section& roSec, int32_t roIdx,
+                            const std::string& entrySymbol, const std::string& text) {
+    const std::string sym = moduleSymbolName(entrySymbol, "__bronze_deopt_sites");
+    if (text.size() >= 64 && text.size() <= std::numeric_limits<uint32_t>::max()) {
+        std::vector<uint8_t> comp = support::deflate::deflateRaw(
+            reinterpret_cast<const uint8_t*>(text.data()), text.size());
+        if (!comp.empty() && comp.size() + 12 < text.size() + 1 &&
+            comp.size() <= std::numeric_limits<uint32_t>::max()) {
+            roSec.align_to(4);
+            const size_t off = roSec.data.size();
+            static constexpr char kMagic[4] = {'\x01', 'D', 'S', 'Z'};
+            roSec.emit_bytes(reinterpret_cast<const uint8_t*>(kMagic), 4);
+            roSec.emit32(static_cast<uint32_t>(text.size()));
+            roSec.emit32(static_cast<uint32_t>(comp.size()));
+            roSec.emit_bytes(comp);
+            defineSym(obj, sym, roIdx, off, roSec.data.size() - off, SymbolBinding::Local);
+            return;
+        }
+    }
+    roSec.align_to(1);
+    const size_t off = roSec.data.size();
+    roSec.emit_bytes(reinterpret_cast<const uint8_t*>(text.data()), text.size());
+    roSec.emit8(0);
+    defineSym(obj, sym, roIdx, off, text.size() + 1, SymbolBinding::Local);
+}
+
+bool emitPackedSourceMap(ObjectFile& obj, Section& roSec, int32_t roIdx,
+                         const std::string& entrySymbol, const il::Module& module,
+                         const std::vector<std::string>& uniqueNames,
+                         const std::vector<std::vector<uint8_t>>* compressedSources,
+                         const PackedDescTable& descs) {
+    struct Entry {
+        uint32_t activeFileIdx;
+        uint32_t descIdx;
+        uint32_t begin;
+        uint32_t len;
+    };
+    struct ActiveText {
+        std::string sym;
+        uint32_t textLen;
+    };
+    std::vector<ActiveText> activeTexts;
+    std::vector<Entry> entries;
+    for (uint16_t file = 0; file < module.sourceTexts.size(); ++file) {
+        const uint32_t activeIdx = static_cast<uint32_t>(activeTexts.size());
+        size_t before = entries.size();
+        for (size_t i = 0; i < module.functions.size(); ++i) {
+            const auto& fn = module.functions[i];
+            if (fn.blocks.empty() || fn.sourceFile != file || fn.sourceEnd <= fn.sourceBegin ||
+                uniqueNames[i] == "main" || fn.isCoroutineBody()) {
+                continue;
+            }
+            auto it = descs.uniqueNameToDescIdx.find(uniqueNames[i]);
+            if (it == descs.uniqueNameToDescIdx.end()) continue;
+            entries.push_back({activeIdx, it->second, fn.sourceBegin, fn.sourceEnd - fn.sourceBegin});
+        }
+        if (entries.size() == before) continue;
+        std::string textSym = moduleSymbolName(entrySymbol, "__bronze_source_text_" + std::to_string(file));
+        uint32_t textLen = 0;
+        if (compressedSources && file < compressedSources->size() && !(*compressedSources)[file].empty()) {
+            const auto& blob = (*compressedSources)[file];
+            roSec.align_to(1);
+            const size_t off = roSec.data.size();
+            roSec.emit_bytes(blob);
+            defineSym(obj, textSym, roIdx, off, blob.size(), SymbolBinding::Local);
+            textLen = static_cast<uint32_t>(blob.size()) | support::deflate::kCompressedSourceFlag;
+        } else {
+            const std::string& raw = module.sourceTexts[file];
+            roSec.align_to(1);
+            const size_t off = roSec.data.size();
+            roSec.emit_bytes(reinterpret_cast<const uint8_t*>(raw.data()), raw.size());
+            roSec.emit8(0);
+            defineSym(obj, textSym, roIdx, off, raw.size() + 1, SymbolBinding::Local);
+            textLen = static_cast<uint32_t>(raw.size());
+        }
+        activeTexts.push_back({std::move(textSym), textLen});
+    }
+    if (entries.empty()) return false;
+
+    roSec.align_to(8);
+    const size_t textsOff = roSec.data.size();
+    for (const auto& t : activeTexts) {
+        emitPtr(roSec, t.sym);
+        roSec.emit32(t.textLen);
+        roSec.emit32(0);
+    }
+    defineSym(obj, moduleSymbolName(entrySymbol, "__bronze_source_texts"), roIdx, textsOff,
+              activeTexts.size() * 16u, SymbolBinding::Local);
+
+    // SoA source map payload: file_idx[N], desc_idx[N], begin[N], len[N].
+    std::vector<uint8_t> raw;
+    raw.reserve(entries.size() * 16u);
+    for (const auto& e : entries) appendU32Le(raw, e.activeFileIdx);
+    for (const auto& e : entries) appendU32Le(raw, e.descIdx);
+    for (const auto& e : entries) appendU32Le(raw, e.begin);
+    for (const auto& e : entries) appendU32Le(raw, e.len);
+    const MaybeCompressed blob = deflateIfSmaller(std::move(raw));
+
+    roSec.align_to(4);
+    const size_t mapOff = roSec.data.size();
+    roSec.emit32(static_cast<uint32_t>(entries.size()));
+    roSec.emit32(blob.rawSize);
+    roSec.emit32(blob.compSize);
+    roSec.emit_bytes(blob.bytes);
+    defineSym(obj, moduleSymbolName(entrySymbol, "__bronze_source_map"), roIdx, mapOff,
+              roSec.data.size() - mapOff, SymbolBinding::Local);
+    return true;
+}
+
+}  // namespace bronze::codegen

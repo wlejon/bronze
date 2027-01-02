@@ -49,6 +49,7 @@
 #include "runtime/rt_state.h"
 #include "runtime/source_map.h"
 #include "runtime/stack_call_sites.h"
+#include "runtime/stack_trace_packed.h"
 #include "runtime/string.h"
 #include "runtime/tls_block.h"
 #include "support/deflate.h"
@@ -66,36 +67,17 @@ struct CodeRangeRegistry {
         uintptr_t start;
         uintptr_t end;
         const bronze_code_range* range;
+        PackedBcr1Table* packed;
+        uint32_t packed_idx;
     };
     std::vector<RangeEntry> entries;
     std::unordered_set<const void*> registered_ptrs;
+    std::unordered_map<const void*, std::unique_ptr<PackedBcr1Table>> packed_tables;
 
-    void registerRanges(const bronze_code_range* ranges, uint32_t count) {
-        if (!ranges || count == 0) return;
-        std::lock_guard<std::mutex> lock(mu);
-        if (registered_ptrs.count(ranges)) return;
-        registered_ptrs.insert(ranges);
-        uintptr_t mn = min_addr.load(std::memory_order_relaxed);
-        uintptr_t mx = max_addr.load(std::memory_order_relaxed);
-        // The new entries sorted by themselves and merged in. The tiered
-        // engine registers its code a function at a time, as it installs it,
-        // so a whole-table sort per call would make n installs cost
-        // n^2 log n; a built program and the self-hosted library register
-        // thousands at once, so an insertion each would move the table
-        // thousands of times.
-        const auto held = static_cast<std::ptrdiff_t>(entries.size());
+    void insertSorted(size_t held, uintptr_t mn, uintptr_t mx) {
         const auto byStart = [](const RangeEntry& a, const RangeEntry& b) { return a.start < b.start; };
-        for (uint32_t i = 0; i < count; ++i) {
-            if (!ranges[i].code_start || ranges[i].code_size == 0) continue;
-            uintptr_t s = reinterpret_cast<uintptr_t>(ranges[i].code_start);
-            uintptr_t e = s + ranges[i].code_size;
-            if (s < mn) mn = s;
-            if (e > mx) mx = e;
-            entries.push_back({s, e, &ranges[i]});
-        }
-        const auto added = entries.begin() + held;
+        const auto added = entries.begin() + static_cast<std::ptrdiff_t>(held);
         std::stable_sort(added, entries.end(), byStart);
-        // Only what stands above the lowest new one moves.
         if (added != entries.end()) {
             const auto from = std::upper_bound(entries.begin(), added, *added, byStart);
             if (entries.end() - added == 1) std::rotate(from, added, entries.end());
@@ -106,16 +88,7 @@ struct CodeRangeRegistry {
         entry_count.store(entries.size(), std::memory_order_release);
     }
 
-    void unregisterRanges(const bronze_code_range* ranges, uint32_t count) {
-        if (!ranges) return;
-        std::lock_guard<std::mutex> lock(mu);
-        registered_ptrs.erase(ranges);
-        entries.erase(
-            std::remove_if(entries.begin(), entries.end(),
-                           [ranges, count](const RangeEntry& re) {
-                                return re.range >= ranges && re.range < ranges + count;
-                           }),
-            entries.end());
+    void refreshBounds() {
         if (entries.empty()) {
             min_addr.store(UINTPTR_MAX, std::memory_order_release);
             max_addr.store(0, std::memory_order_release);
@@ -126,6 +99,66 @@ struct CodeRangeRegistry {
             max_addr.store(mx, std::memory_order_release);
         }
         entry_count.store(entries.size(), std::memory_order_release);
+    }
+
+    void registerRanges(const void* ranges, uint32_t count) {
+        if (!ranges || count == 0) return;
+        std::lock_guard<std::mutex> lock(mu);
+        if (registered_ptrs.count(ranges)) return;
+        registered_ptrs.insert(ranges);
+        uintptr_t mn = min_addr.load(std::memory_order_relaxed);
+        uintptr_t mx = max_addr.load(std::memory_order_relaxed);
+        const size_t held = entries.size();
+        if (isPackedCodeRangeCount(count)) {
+            const bronze_packed_code_table* tbl = asPackedCodeTable(ranges, count);
+            if (!tbl) return;
+            Bcr1Bounds bounds;
+            if (!readBcr1Bounds(*tbl, bounds)) return;
+            auto pt = std::make_unique<PackedBcr1Table>();
+            pt->raw = tbl;
+            PackedBcr1Table* rawPt = pt.get();
+            packed_tables.emplace(ranges, std::move(pt));
+            for (uint32_t i = 0; i < tbl->range_count; ++i) {
+                if (!tbl->code_addrs[i] || bounds.codeSize[i] == 0) continue;
+                const uintptr_t s = reinterpret_cast<uintptr_t>(tbl->code_addrs[i]);
+                const uintptr_t e = s + bounds.codeSize[i];
+                if (s < mn) mn = s;
+                if (e > mx) mx = e;
+                entries.push_back({s, e, nullptr, rawPt, i});
+            }
+        } else {
+            const auto* flat = static_cast<const bronze_code_range*>(ranges);
+            for (uint32_t i = 0; i < count; ++i) {
+                if (!flat[i].code_start || flat[i].code_size == 0) continue;
+                const uintptr_t s = reinterpret_cast<uintptr_t>(flat[i].code_start);
+                const uintptr_t e = s + flat[i].code_size;
+                if (s < mn) mn = s;
+                if (e > mx) mx = e;
+                entries.push_back({s, e, &flat[i], nullptr, 0});
+            }
+        }
+        insertSorted(held, mn, mx);
+    }
+
+    void unregisterRanges(const void* ranges, uint32_t count) {
+        if (!ranges) return;
+        std::lock_guard<std::mutex> lock(mu);
+        registered_ptrs.erase(ranges);
+        if (auto pit = packed_tables.find(ranges); pit != packed_tables.end()) {
+            PackedBcr1Table* rawPt = pit->second.get();
+            entries.erase(std::remove_if(entries.begin(), entries.end(),
+                                         [rawPt](const RangeEntry& re) { return re.packed == rawPt; }),
+                          entries.end());
+            packed_tables.erase(pit);
+        } else if (!isPackedCodeRangeCount(count)) {
+            const auto* flat = static_cast<const bronze_code_range*>(ranges);
+            entries.erase(std::remove_if(entries.begin(), entries.end(),
+                                         [flat, count](const RangeEntry& re) {
+                                             return re.range >= flat && re.range < flat + count;
+                                         }),
+                          entries.end());
+        }
+        refreshBounds();
     }
 
     const bronze_code_range* find(const void* pc) {
@@ -143,26 +176,39 @@ struct CodeRangeRegistry {
         if (it == entries.begin()) return nullptr;
         --it;
         if (addr >= it->start && addr < it->end) {
-            return it->range;
+            return it->range ? it->range : it->packed->rangeAt(it->packed_idx);
         }
         return nullptr;
     }
 
-    // The descriptor whose `code` (a function object's entry) is `code`: a
-    // scan, for the rare question a frame's own descriptor did not answer.
     const bronze_fn_desc* descOfCode(const void* code) {
         std::lock_guard<std::mutex> lock(mu);
         for (const RangeEntry& e : entries) {
-            if (e.range->desc && e.range->desc->code == code) return e.range->desc;
+            if (e.range && e.range->desc && e.range->desc->code == code) return e.range->desc;
+        }
+        for (auto& [ptr, pt] : packed_tables) {
+            const MaterializedBcr1* m = pt->materialize();
+            if (!m) continue;
+            for (const bronze_fn_desc& d : m->descs) {
+                if (d.code == code) return &d;
+            }
         }
         return nullptr;
     }
 
-    // A descriptor of a function in `file` (its own pointer) whose code `has` answers for.
     const bronze_fn_desc* descInFile(const char* file, bool (*has)(const void*)) {
         std::lock_guard<std::mutex> lock(mu);
         for (const RangeEntry& e : entries) {
-            if (e.range->desc && e.range->desc->file == file && has(e.range->desc->code)) return e.range->desc;
+            if (e.range && e.range->desc && e.range->desc->file == file && has(e.range->desc->code)) {
+                return e.range->desc;
+            }
+        }
+        for (auto& [ptr, pt] : packed_tables) {
+            const MaterializedBcr1* m = pt->materialize();
+            if (!m) continue;
+            for (const bronze_fn_desc& d : m->descs) {
+                if (d.file == file && has(d.code)) return &d;
+            }
         }
         return nullptr;
     }
@@ -178,75 +224,6 @@ bool sameSourceFunction(const bronze_fn_desc* a, const bronze_fn_desc* b) {
 }
 
 static CodeRangeRegistry g_code_ranges;
-
-struct InflatedPcChunk {
-    uint32_t fnCount = 0;
-    std::vector<uint8_t> data;
-};
-
-struct PcChunkCache {
-    static constexpr uint32_t kMagic = 0x5A544350u;  // "PCTZ"
-    static constexpr uint32_t kVersion = 1u;
-    static constexpr size_t kHeaderSize = 24u;
-    std::mutex mu;
-    std::unordered_map<const uint8_t*, std::shared_ptr<const InflatedPcChunk>> cache;
-
-    static uint32_t readU32Le(const uint8_t* p) noexcept {
-        return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
-               (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
-    }
-
-    std::shared_ptr<const InflatedPcChunk> get(const uint8_t* chunk) {
-        if (!chunk) return nullptr;
-        {
-            std::lock_guard<std::mutex> lock(mu);
-            if (auto it = cache.find(chunk); it != cache.end()) return it->second;
-        }
-        const uint32_t magic = readU32Le(chunk);
-        const uint32_t version = readU32Le(chunk + 4);
-        const uint8_t codec = chunk[8];
-        const uint32_t fnCount = readU32Le(chunk + 12);
-        const uint32_t rawSize = readU32Le(chunk + 16);
-        const uint32_t compSize = readU32Le(chunk + 20);
-        if (magic != kMagic || version != kVersion || fnCount == 0 ||
-            rawSize == 0 || rawSize > support::deflate::kMaxInflateSourceBytes ||
-            static_cast<uint64_t>(fnCount) * 8u > rawSize) {
-            return nullptr;
-        }
-        auto fresh = std::make_shared<InflatedPcChunk>();
-        fresh->fnCount = fnCount;
-        const uint8_t* payload = chunk + kHeaderSize;
-        if (codec == 0) {
-            if (compSize != rawSize) return nullptr;
-            fresh->data.assign(payload, payload + rawSize);
-        } else if (codec == 1) {
-            if (compSize == 0) return nullptr;
-            fresh->data.reserve(std::min<size_t>(rawSize, 1u << 20));
-            support::deflate::Inflater inf(support::deflate::DeflateFormat::Raw);
-            inf.setMaxOutput(rawSize);
-            std::string err;
-            if (!inf.push(payload, compSize, fresh->data, err) || !inf.finish(fresh->data, err) ||
-                fresh->data.size() != rawSize) {
-                return nullptr;
-            }
-        } else {
-            return nullptr;
-        }
-        std::lock_guard<std::mutex> lock(mu);
-        return cache.emplace(chunk, std::move(fresh)).first->second;
-    }
-
-    void evict(const std::vector<const uint8_t*>& ptrs) {
-        if (ptrs.empty()) return;
-        std::lock_guard<std::mutex> lock(mu);
-        for (const uint8_t* p : ptrs) cache.erase(p);
-    }
-};
-
-PcChunkCache& pcChunks() {
-    static auto* c = new PcChunkCache();
-    return *c;
-}
 
 std::atomic<InterpretedFrameWalker> g_interpreted_walker{nullptr};
 
@@ -387,13 +364,18 @@ InterpretedFrameWalker rtGetInterpretedFrameWalker() noexcept {
 }
 
 void bronze_register_code_ranges_internal(const void* ranges, uint32_t count) {
-    g_code_ranges.registerRanges(static_cast<const bronze_code_range*>(ranges), count);
+    g_code_ranges.registerRanges(ranges, count);
 }
 
 void bronze_unregister_code_ranges_internal(const void* ranges, uint32_t count) {
-    const auto* cr = static_cast<const bronze_code_range*>(ranges);
     std::vector<const uint8_t*> evictPtrs;
-    if (cr && count > 0) {
+    if (isPackedCodeRangeCount(count)) {
+        if (const bronze_packed_code_table* tbl = asPackedCodeTable(ranges, count); tbl && tbl->pc_chunks) {
+            for (uint32_t i = 0; i < tbl->pc_chunk_count; ++i) {
+                if (tbl->pc_chunks[i]) evictPtrs.push_back(tbl->pc_chunks[i]);
+            }
+        }
+    } else if (const auto* cr = static_cast<const bronze_code_range*>(ranges); cr && count > 0) {
         std::unordered_set<const uint8_t*> seen;
         for (uint32_t i = 0; i < count; ++i) {
             if ((cr[i].flags & BRONZE_CODE_RANGE_PC_CHUNKED) != 0 && cr[i].pc_table &&
@@ -402,7 +384,7 @@ void bronze_unregister_code_ranges_internal(const void* ranges, uint32_t count) 
             }
         }
     }
-    g_code_ranges.unregisterRanges(cr, count);
+    g_code_ranges.unregisterRanges(ranges, count);
     pcChunks().evict(evictPtrs);
 }
 
@@ -956,10 +938,10 @@ bool findCurrentJsCaller(char* outBuf, size_t outSize) {
 
 extern "C" void bronze_register_code_ranges(const void* ranges, uint32_t count) {
     bronze::runtime::bronze_register_code_ranges_internal(ranges, count);
-    bronze::runtime::registerCodeStackMaps(static_cast<const bronze_code_range*>(ranges), count);
+    bronze::runtime::registerCodeStackMaps(ranges, count);
 }
 
 extern "C" void bronze_unregister_code_ranges(const void* ranges, uint32_t count) {
-    bronze::runtime::unregisterCodeStackMaps(static_cast<const bronze_code_range*>(ranges));
+    bronze::runtime::unregisterCodeStackMaps(ranges);
     bronze::runtime::bronze_unregister_code_ranges_internal(ranges, count);
 }
