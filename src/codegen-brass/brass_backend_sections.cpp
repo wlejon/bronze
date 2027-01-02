@@ -1,3 +1,4 @@
+#include "codegen-brass/brass_backend_chunks.h"
 #include "codegen-brass/brass_backend_sections.h"
 
 #include "abi/bronze_abi.h"
@@ -431,10 +432,10 @@ void emitPcTablesAndCodeRanges(
         auto itFile = fileIdToIndex.find(fileId);
         return itFile != fileIdToIndex.end() ? itFile->second : BRONZE_PC_FILE_DESC;
     };
-    std::unordered_map<std::string, std::string> fnToPcTable;
     std::unordered_map<std::string, std::pair<std::string, uint32_t>> fnToInlineFrames;
     struct EncodedPcEntry {
         bool hasTable = false;
+        uint32_t entryCount = 0;
         std::vector<uint8_t> encoded;
         std::vector<InlineFrameTable::Frame> frames;
     };
@@ -455,6 +456,7 @@ void emitPcTablesAndCodeRanges(
                            frame});
         }
         pcResults[idx].hasTable = true;
+        pcResults[idx].entryCount = static_cast<uint32_t>(entries.size());
         pcResults[idx].encoded = pctable::encode(std::move(pcs));
         pcResults[idx].frames = frames.frames();
     };
@@ -465,17 +467,15 @@ void emitPcTablesAndCodeRanges(
     } else {
         for (size_t i = 0; i < fnCount; ++i) encodePcFor(i);
     }
-    // Pass 1: emit all pc_table byte blobs contiguously (1-aligned).
+    // Pass 1: emit deduped, deflate-compressed PCTZ pc table chunks (4-aligned).
+    std::vector<PcTableChunkInput> pcInputs;
+    pcInputs.reserve(fnCount);
     for (size_t idx = 0; idx < fnCount; ++idx) {
         if (!pcResults[idx].hasTable) continue;
-        const auto& cfi = obj.functions[idx];
-        const auto& encoded = pcResults[idx].encoded;
-        const size_t pcOff = roSec.data.size();
-        roSec.emit_bytes(encoded);
-        std::string pcSym = moduleSymbolName(entrySymbol, "__bronze_pc_table_" + cfi.name);
-        fnToPcTable[cfi.name] = pcSym;
-        defineSymbol(obj, std::move(pcSym), roIdx, pcOff, encoded.size(), SymbolBinding::Local);
+        pcInputs.push_back({obj.functions[idx].name, std::move(pcResults[idx].encoded), pcResults[idx].entryCount});
     }
+    const auto fnToPcTable = emitChunkedPcTables(obj, roSec, roIdx, entrySymbol, pcInputs);
+    pcInputs.clear();
     // Pass 2: align once and emit all 24-byte-stride inline frame tables.
     roSec.align_to(8);
     for (size_t idx = 0; idx < fnCount; ++idx) {
@@ -496,49 +496,9 @@ void emitPcTablesAndCodeRanges(
     }
     timer.mark("pc tables");
 
-    // Each function's stack map, encoded on its own (bronze_code_range::
-    // stack_map), so a loaded image registers exactly the functions it holds.
-    std::unordered_map<std::string, std::pair<std::string, size_t>> fnToStackMap;
-    const auto& stackMapFns = obj.stack_maps.functions();
-    const size_t smCount = stackMapFns.size();
-    std::vector<std::vector<uint8_t>> encodedStackMaps(smCount);
-    auto encodeStackMapFor = [&](size_t idx) {
-        const auto& fnMap = stackMapFns[idx];
-        if (fnMap.records.empty()) return;
-        // bronze_code_range supplies code_start/code_size and lookup never
-        // reads function_name or code_offset, so strip them for size + dedup.
-        brass::FunctionStackMap stripped = fnMap;
-        stripped.function_name.clear();
-        stripped.code_offset = 0;
-        stripped.code_size = 0;
-        brass::ModuleStackMap one;
-        one.add_function(std::move(stripped));
-        encodedStackMaps[idx] = brass::encode_stack_maps(one);
-    };
-    if (smCount >= 64) {
-        std::vector<size_t> order(smCount);
-        for (size_t i = 0; i < smCount; ++i) order[i] = i;
-        parallelForEach(order, threadsForWork(0, smCount, smCount, 64), encodeStackMapFor);
-    } else {
-        for (size_t i = 0; i < smCount; ++i) encodeStackMapFor(i);
-    }
-    std::unordered_map<std::string, std::string> dedupStackMaps;
-    for (size_t idx = 0; idx < smCount; ++idx) {
-        if (encodedStackMaps[idx].empty()) continue;
-        const auto& fnMap = stackMapFns[idx];
-        const auto& bytes = encodedStackMaps[idx];
-        std::string key(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-        if (auto it = dedupStackMaps.find(key); it != dedupStackMaps.end()) {
-            fnToStackMap[fnMap.function_name] = {it->second, bytes.size()};
-            continue;
-        }
-        const size_t mapOff = roSec.data.size();
-        roSec.emit_bytes(bytes);
-        std::string mapSym = moduleSymbolName(entrySymbol, "__bronze_stack_map_" + fnMap.function_name);
-        defineSymbol(obj, mapSym, roIdx, mapOff, bytes.size(), SymbolBinding::Local);
-        dedupStackMaps.emplace(std::move(key), mapSym);
-        fnToStackMap[fnMap.function_name] = {std::move(mapSym), bytes.size()};
-    }
+    // Deduped, deflate-compressed BSMZ stack map chunks (4-aligned), inflated
+    // lazily per chunk by brass's code stack map registry.
+    const auto fnToStackMap = emitChunkedStackMaps(obj, roSec, roIdx, entrySymbol);
     timer.mark("stack maps");
 
     const std::string codeRangesSymbol = (entrySymbol == "bronze_main")
@@ -558,8 +518,9 @@ void emitPcTablesAndCodeRanges(
     for (const auto& cfi : obj.functions) {
         emitPointer(roSec, cfi.name);
         roSec.emit32(static_cast<uint32_t>(cfi.text_size));
-        auto itDt = debugTableMap.find(cfi.name);
-        roSec.emit32(itDt != debugTableMap.end() ? static_cast<uint32_t>(itDt->second->line_entries().size()) : 0);
+        auto itPc = fnToPcTable.find(cfi.name);
+        const bool hasPc = itPc != fnToPcTable.end();
+        roSec.emit32(hasPc ? itPc->second.fnIndex : 0u);
         // A resume twin is the function it finishes: the frame a stack walk
         // passes over at the twin's caller, as it does the speculated
         // function's. A cold split tail belongs to the same descriptor and
@@ -573,17 +534,20 @@ void emitPcTablesAndCodeRanges(
         auto itDesc = isStub ? fnToDesc.end()
                              : fnToDesc.find(twin ? twinFunctionName(logicalName) : std::string(logicalName));
         emitPointer(roSec, itDesc != fnToDesc.end() ? itDesc->second : "");
-        auto itPc = fnToPcTable.find(cfi.name);
-        emitPointer(roSec, itPc != fnToPcTable.end() ? itPc->second : "");
+        emitPointer(roSec, hasPc ? itPc->second.sym : "");
         emitPointer(roSec, sourceFiles.empty() ? "" : filesSym);
         roSec.emit32(static_cast<uint32_t>(sourceFiles.size()));
         auto itMap = fnToStackMap.find(cfi.name);
-        roSec.emit32(itMap != fnToStackMap.end() ? static_cast<uint32_t>(itMap->second.second) : 0);
-        emitPointer(roSec, itMap != fnToStackMap.end() ? itMap->second.first : "");
+        const bool hasSm = itMap != fnToStackMap.end();
+        roSec.emit32(hasSm ? itMap->second.fnIndex : 0u);
+        emitPointer(roSec, hasSm ? itMap->second.sym : "");
         auto itInl = fnToInlineFrames.find(cfi.name);
         emitPointer(roSec, itInl != fnToInlineFrames.end() ? itInl->second.first : "");
         roSec.emit32(itInl != fnToInlineFrames.end() ? itInl->second.second : 0);
-        roSec.emit32(twin ? BRONZE_CODE_RANGE_TWIN : 0);
+        const uint32_t flags = (twin ? BRONZE_CODE_RANGE_TWIN : 0u) |
+                               (hasPc ? BRONZE_CODE_RANGE_PC_CHUNKED : 0u) |
+                               (hasSm ? BRONZE_CODE_RANGE_SM_CHUNKED : 0u);
+        roSec.emit32(flags);
     }
     defineSymbol(obj, codeRangesSymbol, roIdx, rangesOff,
                  obj.functions.size() * sizeof(bronze_code_range), SymbolBinding::Global);

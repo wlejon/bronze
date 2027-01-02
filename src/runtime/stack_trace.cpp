@@ -51,6 +51,7 @@
 #include "runtime/stack_call_sites.h"
 #include "runtime/string.h"
 #include "runtime/tls_block.h"
+#include "support/deflate.h"
 
 namespace bronze::runtime {
 
@@ -177,6 +178,75 @@ bool sameSourceFunction(const bronze_fn_desc* a, const bronze_fn_desc* b) {
 }
 
 static CodeRangeRegistry g_code_ranges;
+
+struct InflatedPcChunk {
+    uint32_t fnCount = 0;
+    std::vector<uint8_t> data;
+};
+
+struct PcChunkCache {
+    static constexpr uint32_t kMagic = 0x5A544350u;  // "PCTZ"
+    static constexpr uint32_t kVersion = 1u;
+    static constexpr size_t kHeaderSize = 24u;
+    std::mutex mu;
+    std::unordered_map<const uint8_t*, std::shared_ptr<const InflatedPcChunk>> cache;
+
+    static uint32_t readU32Le(const uint8_t* p) noexcept {
+        return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+               (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+    }
+
+    std::shared_ptr<const InflatedPcChunk> get(const uint8_t* chunk) {
+        if (!chunk) return nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (auto it = cache.find(chunk); it != cache.end()) return it->second;
+        }
+        const uint32_t magic = readU32Le(chunk);
+        const uint32_t version = readU32Le(chunk + 4);
+        const uint8_t codec = chunk[8];
+        const uint32_t fnCount = readU32Le(chunk + 12);
+        const uint32_t rawSize = readU32Le(chunk + 16);
+        const uint32_t compSize = readU32Le(chunk + 20);
+        if (magic != kMagic || version != kVersion || fnCount == 0 ||
+            rawSize == 0 || rawSize > support::deflate::kMaxInflateSourceBytes ||
+            static_cast<uint64_t>(fnCount) * 8u > rawSize) {
+            return nullptr;
+        }
+        auto fresh = std::make_shared<InflatedPcChunk>();
+        fresh->fnCount = fnCount;
+        const uint8_t* payload = chunk + kHeaderSize;
+        if (codec == 0) {
+            if (compSize != rawSize) return nullptr;
+            fresh->data.assign(payload, payload + rawSize);
+        } else if (codec == 1) {
+            if (compSize == 0) return nullptr;
+            fresh->data.reserve(std::min<size_t>(rawSize, 1u << 20));
+            support::deflate::Inflater inf(support::deflate::DeflateFormat::Raw);
+            inf.setMaxOutput(rawSize);
+            std::string err;
+            if (!inf.push(payload, compSize, fresh->data, err) || !inf.finish(fresh->data, err) ||
+                fresh->data.size() != rawSize) {
+                return nullptr;
+            }
+        } else {
+            return nullptr;
+        }
+        std::lock_guard<std::mutex> lock(mu);
+        return cache.emplace(chunk, std::move(fresh)).first->second;
+    }
+
+    void evict(const std::vector<const uint8_t*>& ptrs) {
+        if (ptrs.empty()) return;
+        std::lock_guard<std::mutex> lock(mu);
+        for (const uint8_t* p : ptrs) cache.erase(p);
+    }
+};
+
+PcChunkCache& pcChunks() {
+    static auto* c = new PcChunkCache();
+    return *c;
+}
 
 std::atomic<InterpretedFrameWalker> g_interpreted_walker{nullptr};
 
@@ -321,7 +391,19 @@ void bronze_register_code_ranges_internal(const void* ranges, uint32_t count) {
 }
 
 void bronze_unregister_code_ranges_internal(const void* ranges, uint32_t count) {
-    g_code_ranges.unregisterRanges(static_cast<const bronze_code_range*>(ranges), count);
+    const auto* cr = static_cast<const bronze_code_range*>(ranges);
+    std::vector<const uint8_t*> evictPtrs;
+    if (cr && count > 0) {
+        std::unordered_set<const uint8_t*> seen;
+        for (uint32_t i = 0; i < count; ++i) {
+            if ((cr[i].flags & BRONZE_CODE_RANGE_PC_CHUNKED) != 0 && cr[i].pc_table &&
+                seen.insert(cr[i].pc_table).second) {
+                evictPtrs.push_back(cr[i].pc_table);
+            }
+        }
+    }
+    g_code_ranges.unregisterRanges(cr, count);
+    pcChunks().evict(evictPtrs);
 }
 
 const bronze_code_range* find_code_range(const void* pc) {
@@ -339,8 +421,28 @@ bool find_code_site(const void* pc, CodeSite& out) {
     out.inline_frame = 0;
     const uintptr_t pc_off = reinterpret_cast<uintptr_t>(pc) - reinterpret_cast<uintptr_t>(cr->code_start);
     bronze_pc_entry at{};
-    if (cr->pc_table && cr->pc_count > 0 && pc_off <= UINT32_MAX &&
-        pctable::lookup(cr->pc_table, cr->pc_count, static_cast<uint32_t>(pc_off), at)) {
+    bool hasEntry = false;
+    std::shared_ptr<const InflatedPcChunk> chunkHolder;
+    const bool pcChunked = (cr->flags & BRONZE_CODE_RANGE_PC_CHUNKED) != 0;
+    if (cr->pc_table && pc_off <= UINT32_MAX) {
+        if (pcChunked) {
+            chunkHolder = pcChunks().get(cr->pc_table);
+            if (chunkHolder && cr->pc_count < chunkHolder->fnCount) {
+                const uint8_t* dir = chunkHolder->data.data() + static_cast<size_t>(cr->pc_count) * 8u;
+                const uint32_t byteOff = PcChunkCache::readU32Le(dir);
+                const uint32_t entryCount = PcChunkCache::readU32Le(dir + 4);
+                const uint64_t dirEnd = static_cast<uint64_t>(chunkHolder->fnCount) * 8u;
+                if (byteOff >= dirEnd && byteOff < chunkHolder->data.size() && entryCount > 0) {
+                    const uint8_t* chunkEnd = chunkHolder->data.data() + chunkHolder->data.size();
+                    hasEntry = pctable::lookup(chunkHolder->data.data() + byteOff, entryCount,
+                                               static_cast<uint32_t>(pc_off), at, chunkEnd);
+                }
+            }
+        } else if (cr->pc_count > 0) {
+            hasEntry = pctable::lookup(cr->pc_table, cr->pc_count, static_cast<uint32_t>(pc_off), at);
+        }
+    }
+    if (hasEntry) {
         out.line = at.line;
         out.col = at.col;
         const bool ownFile = cr->files && at.file < cr->file_count && cr->files[at.file];

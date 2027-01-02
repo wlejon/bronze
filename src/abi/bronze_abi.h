@@ -349,7 +349,10 @@ typedef struct bronze_code_range {
      * before it, a LEB128 head ((pc_offset delta << 2) | file changed |
      * inline frame changed << 1), the line delta zigzagged, the column, then
      * the file and the inline frame where the head says they changed
-     * (src/runtime/pc_table.h reads and writes them). */
+     * (src/runtime/pc_table.h reads and writes them).
+     * When BRONZE_CODE_RANGE_PC_CHUNKED is set in `flags`, `pc_table` points
+     * to a 4-byte-aligned PCTZ v1 chunk blob and `pc_count` holds the 0-based
+     * function index in that chunk's directory. */
     const uint8_t* pc_table;
     const char* const* files;
     uint32_t file_count;
@@ -360,7 +363,10 @@ typedef struct bronze_code_range {
      * collector walks, and where each holds a Value. Emitted into every
      * compiled object; a loaded image's registration hands it to brass's code
      * registry (bronze_register_code_ranges) unless the code's maps are
-     * registered already, as a JIT's are. Null when the function has none. */
+     * registered already, as a JIT's are. Null when the function has none.
+     * When BRONZE_CODE_RANGE_SM_CHUNKED is set in `flags`, `stack_map` points
+     * to a 4-byte-aligned BSMZ v1 chunk blob and `stack_map_size` holds the
+     * 0-based function index in that chunk's decoded ModuleStackMap. */
     uint32_t stack_map_size;
     const uint8_t* stack_map;
     /* The inline frames the pc table's entries name; null and 0 when none. */
@@ -376,6 +382,8 @@ typedef struct bronze_code_range {
  * walk reports the twin's position for the activation and, at its caller's,
  * passes over that function and the calls compiled into it. */
 #define BRONZE_CODE_RANGE_TWIN 1u
+#define BRONZE_CODE_RANGE_PC_CHUNKED 2u
+#define BRONZE_CODE_RANGE_SM_CHUNKED 4u
 
 /*
  * The per-thread ABI data block: every mutable word generated code shares
