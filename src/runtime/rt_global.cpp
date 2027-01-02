@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -38,6 +39,7 @@
 #include "runtime/value.h"
 #include "runtime/wasm_hooks.h"
 #include "runtime/weak_ref.h"
+#include "support/deflate.h"
 #include "support/number_world.h"
 #include "runtime/eval_scope.h"
 #include "runtime/with_scope.h"
@@ -324,15 +326,45 @@ extern "C" uint64_t bronze_super_call_n(uint64_t base, uint64_t thisVal, uint32_
 
 extern "C" void bronze_register_key_manifest(const uint8_t* data, uint32_t* key_map) {
     if (!data) return;
-    uint32_t count = 0;
-    std::memcpy(&count, data, sizeof(uint32_t));
+    uint32_t headerCount = 0;
+    std::memcpy(&headerCount, data, sizeof(uint32_t));
+    std::vector<uint8_t> inflated;
+    const uint32_t count = headerCount & ~support::deflate::kCompressedKeyManifestFlag;
     const uint8_t* ptr = data + sizeof(uint32_t);
+    const uint8_t* end = nullptr;
+    if ((headerCount & support::deflate::kCompressedKeyManifestFlag) != 0) {
+        uint32_t rawSize = 0;
+        uint32_t compSize = 0;
+        std::memcpy(&rawSize, ptr, sizeof(uint32_t));
+        std::memcpy(&compSize, ptr + sizeof(uint32_t), sizeof(uint32_t));
+        ptr += 2 * sizeof(uint32_t);
+        if (rawSize == 0 || rawSize > support::deflate::kMaxInflateSourceBytes || compSize == 0 ||
+            count > rawSize / 5u) {
+            fatal("bronze_register_key_manifest: invalid compressed header");
+        }
+        inflated.reserve(std::min<size_t>(rawSize, 1u << 20));
+        support::deflate::Inflater inf(support::deflate::DeflateFormat::Raw);
+        inf.setMaxOutput(rawSize);
+        std::string err;
+        if (!inf.push(ptr, compSize, inflated, err) || !inf.finish(inflated, err) ||
+            inflated.size() != rawSize) {
+            fatal("bronze_register_key_manifest: failed to inflate key manifest");
+        }
+        ptr = inflated.data();
+        end = inflated.data() + inflated.size();
+    }
     std::vector<uint32_t> ids;
     ids.reserve(count);
     for (uint32_t i = 0; i < count; ++i) {
+        if (end && static_cast<size_t>(end - ptr) < sizeof(uint32_t)) {
+            fatal("bronze_register_key_manifest: truncated key length");
+        }
         uint32_t len = 0;
         std::memcpy(&len, ptr, sizeof(uint32_t));
         ptr += sizeof(uint32_t);
+        if (end && len >= static_cast<size_t>(end - ptr)) {
+            fatal("bronze_register_key_manifest: truncated key payload");
+        }
         uint32_t id = bronze_register_key_string_len(reinterpret_cast<const char*>(ptr), len);
         ids.push_back(id);
         // The remap is shared by every thread that runs the module (it sits

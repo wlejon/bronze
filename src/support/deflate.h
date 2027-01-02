@@ -8,6 +8,7 @@
 namespace bronze::support::deflate {
 
 inline constexpr uint32_t kCompressedSourceFlag = 0x80000000u;
+inline constexpr uint32_t kCompressedKeyManifestFlag = 0x80000000u;
 inline constexpr uint32_t kMaxInflateSourceBytes = 64u * 1024u * 1024u;
 
 enum class DeflateFormat : uint8_t {
@@ -36,13 +37,13 @@ private:
     void putBits(uint32_t val, int nbits, std::vector<uint8_t>& out);
     void flushBitsToByte(std::vector<uint8_t>& out);
     void emitBlock(const uint8_t* data, size_t len, bool isFinal, std::vector<uint8_t>& out);
-    void emitFixedBlock(const uint8_t* data, size_t len, bool isFinal, std::vector<uint8_t>& out);
+    void emitCompressedBlock(const uint8_t* data, size_t len, bool isFinal, std::vector<uint8_t>& out);
     void emitStoredBlock(const uint8_t* data, size_t len, bool isFinal, std::vector<uint8_t>& out);
 
     DeflateFormat format_;
     bool headerWritten_ = false;
     bool finished_ = false;
-    uint32_t bitBuf_ = 0;
+    uint64_t bitBuf_ = 0;
     int bitCount_ = 0;
     uint32_t crc_ = 0;
     uint32_t adler_ = 1;

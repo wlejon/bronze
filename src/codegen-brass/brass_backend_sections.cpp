@@ -8,6 +8,7 @@
 #include "codegen-brass/elem_cells.h"
 #include "codegen-brass/il2mir/il_abi.h"
 #include "il/feedback_site.h"
+#include "support/deflate.h"
 #include "support/parallel.h"
 #include "support/source.h"
 
@@ -116,12 +117,37 @@ void emitKeyConstants(ObjectFile& obj, Section& roSec, int32_t roIdx,
                       const std::vector<std::string>& keyConstants) {
     roSec.align_to(4);
     const size_t keyOffset = roSec.data.size();
-    roSec.emit32(static_cast<uint32_t>(keyConstants.size()));
+    std::vector<uint8_t> raw;
+    size_t est = keyConstants.size() * 5;
+    for (const std::string& key : keyConstants) est += key.size();
+    raw.reserve(est);
     for (const std::string& key : keyConstants) {
-        roSec.emit32(static_cast<uint32_t>(key.size()));
-        roSec.emit_bytes(reinterpret_cast<const uint8_t*>(key.data()), key.size());
-        roSec.emit8(0);
+        const uint32_t len = static_cast<uint32_t>(key.size());
+        raw.push_back(static_cast<uint8_t>(len & 0xFFu));
+        raw.push_back(static_cast<uint8_t>((len >> 8) & 0xFFu));
+        raw.push_back(static_cast<uint8_t>((len >> 16) & 0xFFu));
+        raw.push_back(static_cast<uint8_t>((len >> 24) & 0xFFu));
+        raw.insert(raw.end(), key.begin(), key.end());
+        raw.push_back(0);
     }
+    const bool canCompress = raw.size() >= 64 &&
+                             keyConstants.size() < support::deflate::kCompressedKeyManifestFlag &&
+                             raw.size() <= support::deflate::kMaxInflateSourceBytes;
+    if (canCompress) {
+        std::vector<uint8_t> comp = support::deflate::deflateRaw(raw.data(), raw.size());
+        if (!comp.empty() && comp.size() + 8 < raw.size() && comp.size() <= UINT32_MAX) {
+            roSec.emit32(static_cast<uint32_t>(keyConstants.size()) |
+                         support::deflate::kCompressedKeyManifestFlag);
+            roSec.emit32(static_cast<uint32_t>(raw.size()));
+            roSec.emit32(static_cast<uint32_t>(comp.size()));
+            roSec.emit_bytes(comp);
+            defineSymbol(obj, keySymbol, roIdx, keyOffset, roSec.data.size() - keyOffset,
+                         SymbolBinding::Global);
+            return;
+        }
+    }
+    roSec.emit32(static_cast<uint32_t>(keyConstants.size()));
+    if (!raw.empty()) roSec.emit_bytes(raw);
     defineSymbol(obj, keySymbol, roIdx, keyOffset, roSec.data.size() - keyOffset, SymbolBinding::Global);
 }
 

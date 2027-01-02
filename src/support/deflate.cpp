@@ -29,15 +29,6 @@ constexpr uint8_t kCodeLenOrder[19] = {
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
 };
 
-uint32_t reverseBits(uint32_t v, int bits) {
-    uint32_t r = 0;
-    for (int i = 0; i < bits; ++i) {
-        r = (r << 1) | (v & 1u);
-        v >>= 1;
-    }
-    return r;
-}
-
 const std::array<uint32_t, 256>& crc32Table() {
     static const std::array<uint32_t, 256> kTbl = [] {
         std::array<uint32_t, 256> t{};
@@ -51,45 +42,6 @@ const std::array<uint32_t, 256>& crc32Table() {
         return t;
     }();
     return kTbl;
-}
-
-struct FixedEncEntry {
-    uint16_t code;
-    uint8_t bits;
-};
-
-const std::array<FixedEncEntry, 288>& fixedLitEnc() {
-    static const std::array<FixedEncEntry, 288> kTbl = [] {
-        std::array<FixedEncEntry, 288> t{};
-        for (int i = 0; i <= 143; ++i) {
-            t[i] = {static_cast<uint16_t>(reverseBits(0x30u + i, 8)), 8};
-        }
-        for (int i = 144; i <= 255; ++i) {
-            t[i] = {static_cast<uint16_t>(reverseBits(0x190u + (i - 144), 9)), 9};
-        }
-        for (int i = 256; i <= 279; ++i) {
-            t[i] = {static_cast<uint16_t>(reverseBits(i - 256, 7)), 7};
-        }
-        for (int i = 280; i <= 287; ++i) {
-            t[i] = {static_cast<uint16_t>(reverseBits(0xC0u + (i - 280), 8)), 8};
-        }
-        return t;
-    }();
-    return kTbl;
-}
-
-int lengthToCode(int len) {
-    for (int i = 0; i < 28; ++i) {
-        if (len < kLenBase[i + 1]) return i;
-    }
-    return 28;
-}
-
-int distToCode(int dist) {
-    for (int i = 0; i < 29; ++i) {
-        if (dist < kDistBase[i + 1]) return i;
-    }
-    return 29;
 }
 
 }  // namespace
@@ -118,188 +70,6 @@ uint32_t adler32Update(uint32_t adler, const uint8_t* data, size_t len) {
         i += chunk;
     }
     return (s2 << 16) | s1;
-}
-
-// ---- Deflater --------------------------------------------------------------
-
-Deflater::Deflater(DeflateFormat format) : format_(format) {}
-
-void Deflater::writeHeaderIfNeeded(std::vector<uint8_t>& out) {
-    if (headerWritten_) return;
-    headerWritten_ = true;
-    if (format_ == DeflateFormat::Zlib) {
-        out.push_back(0x78u);  // CMF: deflate, 32K window
-        out.push_back(0x9Cu);  // FLG: default level, FCHECK valid
-    } else if (format_ == DeflateFormat::Gzip) {
-        static constexpr uint8_t kGzipHdr[10] = {
-            0x1Fu, 0x8Bu, 0x08u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xFFu,
-        };
-        out.insert(out.end(), kGzipHdr, kGzipHdr + 10);
-    }
-}
-
-void Deflater::putBits(uint32_t val, int nbits, std::vector<uint8_t>& out) {
-    bitBuf_ |= (val << bitCount_);
-    bitCount_ += nbits;
-    while (bitCount_ >= 8) {
-        out.push_back(static_cast<uint8_t>(bitBuf_ & 0xFFu));
-        bitBuf_ >>= 8;
-        bitCount_ -= 8;
-    }
-}
-
-void Deflater::flushBitsToByte(std::vector<uint8_t>& out) {
-    if (bitCount_ > 0) {
-        out.push_back(static_cast<uint8_t>(bitBuf_ & 0xFFu));
-        bitBuf_ = 0;
-        bitCount_ = 0;
-    }
-}
-
-void Deflater::emitStoredBlock(const uint8_t* data, size_t len, bool isFinal,
-                               std::vector<uint8_t>& out) {
-    size_t off = 0;
-    do {
-        const size_t n = std::min<size_t>(len - off, 65535);
-        const bool lastChunk = isFinal && (off + n == len);
-        putBits(lastChunk ? 1u : 0u, 1, out);
-        putBits(0u, 2, out);  // BTYPE = 00 (stored)
-        flushBitsToByte(out);
-        const uint16_t l16 = static_cast<uint16_t>(n);
-        const uint16_t nl16 = static_cast<uint16_t>(~l16);
-        out.push_back(static_cast<uint8_t>(l16 & 0xFFu));
-        out.push_back(static_cast<uint8_t>(l16 >> 8));
-        out.push_back(static_cast<uint8_t>(nl16 & 0xFFu));
-        out.push_back(static_cast<uint8_t>(nl16 >> 8));
-        if (n > 0) out.insert(out.end(), data + off, data + off + n);
-        off += n;
-    } while (off < len);
-}
-
-void Deflater::emitFixedBlock(const uint8_t* data, size_t len, bool isFinal,
-                              std::vector<uint8_t>& out) {
-    const auto& lit = fixedLitEnc();
-    putBits(isFinal ? 1u : 0u, 1, out);
-    putBits(1u, 2, out);  // BTYPE = 01 (fixed Huffman)
-
-    constexpr uint32_t kHashSize = 4096;
-    constexpr uint32_t kHashMask = kHashSize - 1;
-    std::vector<int32_t> head(kHashSize, -1);
-    std::vector<int32_t> prev(len, -1);
-    auto hash3 = [&](size_t i) -> uint32_t {
-        return ((static_cast<uint32_t>(data[i]) << 8) ^
-                (static_cast<uint32_t>(data[i + 1]) << 4) ^
-                static_cast<uint32_t>(data[i + 2])) & kHashMask;
-    };
-
-    size_t pos = 0;
-    while (pos < len) {
-        int bestLen = 0;
-        int bestDist = 0;
-        if (pos + 3 <= len) {
-            const uint32_t h = hash3(pos);
-            int32_t cur = head[h];
-            prev[pos] = cur;
-            head[h] = static_cast<int32_t>(pos);
-
-            const int maxLen = static_cast<int>(std::min<size_t>(258, len - pos));
-            int steps = 0;
-            while (cur >= 0 && steps < 32) {
-                const int dist = static_cast<int>(pos) - cur;
-                if (dist > 32768) break;
-                if (data[cur] == data[pos] && data[cur + 1] == data[pos + 1] &&
-                    data[cur + 2] == data[pos + 2]) {
-                    int ml = 3;
-                    while (ml < maxLen && data[cur + ml] == data[pos + ml]) ++ml;
-                    if (ml > bestLen) {
-                        bestLen = ml;
-                        bestDist = dist;
-                        if (ml >= 64) break;
-                    }
-                }
-                cur = prev[cur];
-                ++steps;
-            }
-        }
-        if (bestLen >= 3) {
-            const int lc = lengthToCode(bestLen);
-            const auto& le = lit[257 + lc];
-            putBits(le.code, le.bits, out);
-            if (kLenExtra[lc] > 0) {
-                putBits(static_cast<uint32_t>(bestLen - kLenBase[lc]), kLenExtra[lc], out);
-            }
-            const int dc = distToCode(bestDist);
-            putBits(reverseBits(static_cast<uint32_t>(dc), 5), 5, out);
-            if (kDistExtra[dc] > 0) {
-                putBits(static_cast<uint32_t>(bestDist - kDistBase[dc]), kDistExtra[dc], out);
-            }
-            for (int k = 1; k < bestLen; ++k) {
-                if (pos + k + 3 <= len) {
-                    const uint32_t h = hash3(pos + k);
-                    prev[pos + k] = head[h];
-                    head[h] = static_cast<int32_t>(pos + k);
-                }
-            }
-            pos += static_cast<size_t>(bestLen);
-        } else {
-            const auto& e = lit[data[pos]];
-            putBits(e.code, e.bits, out);
-            ++pos;
-        }
-    }
-    putBits(lit[256].code, lit[256].bits, out);  // End-of-block symbol 256
-}
-
-void Deflater::emitBlock(const uint8_t* data, size_t len, bool isFinal, std::vector<uint8_t>& out) {
-    if (len == 0) {
-        emitFixedBlock(data, 0, isFinal, out);
-        return;
-    }
-    if (len < 16) {
-        emitStoredBlock(data, len, isFinal, out);
-        return;
-    }
-    emitFixedBlock(data, len, isFinal, out);
-}
-
-void Deflater::push(const uint8_t* data, size_t len, std::vector<uint8_t>& out) {
-    if (finished_ || len == 0) return;
-    writeHeaderIfNeeded(out);
-    if (format_ == DeflateFormat::Gzip) crc_ = crc32Update(crc_, data, len);
-    else if (format_ == DeflateFormat::Zlib) adler_ = adler32Update(adler_, data, len);
-    totalIn_ += static_cast<uint32_t>(len);
-
-    pending_.insert(pending_.end(), data, data + len);
-    constexpr size_t kChunkLimit = 32768;
-    while (pending_.size() >= kChunkLimit) {
-        emitBlock(pending_.data(), kChunkLimit, /*isFinal=*/false, out);
-        pending_.erase(pending_.begin(), pending_.begin() + kChunkLimit);
-    }
-}
-
-void Deflater::finish(std::vector<uint8_t>& out) {
-    if (finished_) return;
-    finished_ = true;
-    writeHeaderIfNeeded(out);
-    emitBlock(pending_.data(), pending_.size(), /*isFinal=*/true, out);
-    pending_.clear();
-    flushBitsToByte(out);
-
-    if (format_ == DeflateFormat::Zlib) {
-        out.push_back(static_cast<uint8_t>((adler_ >> 24) & 0xFFu));
-        out.push_back(static_cast<uint8_t>((adler_ >> 16) & 0xFFu));
-        out.push_back(static_cast<uint8_t>((adler_ >> 8) & 0xFFu));
-        out.push_back(static_cast<uint8_t>(adler_ & 0xFFu));
-    } else if (format_ == DeflateFormat::Gzip) {
-        out.push_back(static_cast<uint8_t>(crc_ & 0xFFu));
-        out.push_back(static_cast<uint8_t>((crc_ >> 8) & 0xFFu));
-        out.push_back(static_cast<uint8_t>((crc_ >> 16) & 0xFFu));
-        out.push_back(static_cast<uint8_t>((crc_ >> 24) & 0xFFu));
-        out.push_back(static_cast<uint8_t>(totalIn_ & 0xFFu));
-        out.push_back(static_cast<uint8_t>((totalIn_ >> 8) & 0xFFu));
-        out.push_back(static_cast<uint8_t>((totalIn_ >> 16) & 0xFFu));
-        out.push_back(static_cast<uint8_t>((totalIn_ >> 24) & 0xFFu));
-    }
 }
 
 // ---- Inflater --------------------------------------------------------------
@@ -785,16 +555,6 @@ bool Inflater::finish(std::vector<uint8_t>& out, std::string& err) {
         return false;
     }
     return true;
-}
-
-std::vector<uint8_t> deflateRaw(const uint8_t* data, size_t len) {
-    std::vector<uint8_t> out;
-    if (len == 0) return out;
-    out.reserve(len / 2 + 16);
-    Deflater d(DeflateFormat::Raw);
-    d.push(data, len, out);
-    d.finish(out);
-    return out;
 }
 
 bool inflateRawExact(const uint8_t* data, size_t len, uint32_t expectedLen, std::string& out) {

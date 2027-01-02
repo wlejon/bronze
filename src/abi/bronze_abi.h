@@ -51,6 +51,16 @@
  *                                  char     names[];  // `count` NUL-terminated
  *                                                     // UTF-8 names, back to back
  *
+ *   <entry>_key_constants      const, 4-byte aligned. Uncompressed:
+ *                                  uint32_t count;
+ *                                  // repeated `count` times:
+ *                                  //   uint32_t len; uint8_t bytes[len]; uint8_t 0;
+ *                              When `count` carries kCompressedKeyManifestFlag
+ *                              (0x80000000u), followed by:
+ *                                  uint32_t rawSize;
+ *                                  uint32_t compSize;
+ *                                  uint8_t  payload[compSize]; // raw deflate of entries
+ *
  *   <entry>_native_imports     WRITABLE, 8-byte aligned — the module's
  *                              native import table:
  *
