@@ -31,10 +31,11 @@ constexpr uint32_t arms(std::initializer_list<uint32_t> list) {
 
 // What a site gives after the operands and its slow site's number.
 enum : uint32_t {
-    kCache = 1,  // an inline cache's number and a key constant's
-    kCell = 2,   // an element cell's number
-    kMode = 4,   // a write's mode
-    kArgs = 8,   // staged arguments and their count
+    kCache = 1,    // an inline cache's number and a key constant's
+    kCell = 2,     // an element cell's number (harvest runs)
+    kMode = 4,     // a write's mode
+    kArgs = 8,     // staged arguments and their count
+    kAotCell = 16, // an element cell's number (AOT and harvest)
 };
 
 // One operation: its function's name, its operands (each an i64), what else
@@ -61,16 +62,26 @@ const SharedSpec& spec_of(SharedOp op) {
         {"__bronze_shared_prop_set", 2, kCache | kMode, kNamed, Type::void_type()},
         {"__bronze_shared_elem_get", 2, kCell, kElem},
         {"__bronze_shared_elem_set", 3, kMode, kElem | arms({kElemArmGrow}), Type::void_type()},
+        {"__bronze_shared_elem_define", 3, 0, 0, Type::void_type()},
         {"__bronze_shared_add", 2, 0, kArith},
         {"__bronze_shared_sub", 2, 0, kArith},
         {"__bronze_shared_mul", 2, 0, kArith},
         {"__bronze_shared_div", 2, 0, kArith},
+        {"__bronze_shared_mod", 2, 0, 0},
+        {"__bronze_shared_bitand", 2, 0, 0},
+        {"__bronze_shared_bitor", 2, 0, 0},
+        {"__bronze_shared_bitxor", 2, 0, 0},
+        {"__bronze_shared_shl", 2, 0, 0},
+        {"__bronze_shared_shr", 2, 0, 0},
+        {"__bronze_shared_ushr", 2, 0, 0},
         {"__bronze_shared_rel_lt", 2, 0, 0, Type::i32()},
         {"__bronze_shared_rel_le", 2, 0, 0, Type::i32()},
         {"__bronze_shared_rel_gt", 2, 0, 0, Type::i32()},
         {"__bronze_shared_rel_ge", 2, 0, 0, Type::i32()},
         {"__bronze_shared_truthy", 1, 0, arms({0, 1, 2, 3, 4}), Type::i32()},
         {"__bronze_shared_strict_eq", 2, 0, arms({0, 1, 2, 3, 4, 5, 6}), Type::i32()},
+        {"__bronze_shared_in", 2, kAotCell, 0, Type::i32()},
+        {"__bronze_shared_instanceof", 2, kAotCell, 0, Type::i32()},
         {"__bronze_shared_call", 2, kArgs, kNamed},
         {"__bronze_shared_method_call", 1, kCache | kArgs, kNamed},
         {"__bronze_shared_construct", 1, kArgs, kNamed | arms({kAllocCountArm, kAllocTenuredArm})},
@@ -102,6 +113,26 @@ Value* IlLowering::dynamic_arith(Builder& b, BronzeOp op, Value* lhs, Value* rhs
     return inline_arith(prop_lowering_, b, op, lhs, rhs);
 }
 
+Value* IlLowering::dynamic_mod(Builder& b, Value* lhs, Value* rhs) {
+    if (Value* called = call_shared(b, SharedOp::Mod, {lhs, rhs})) return called;
+    return lower_dynamic_mod(prop_lowering_, b, lhs, rhs);
+}
+
+Value* IlLowering::dynamic_bitwise(Builder& b, BronzeOp op, Value* lhs, Value* rhs) {
+    SharedOp shared = SharedOp::UShr;
+    const char* helper = "bronze_dynamic_ushr";
+    switch (op) {
+        case BronzeOp::BitAnd: shared = SharedOp::BitAnd; helper = "bronze_dynamic_bitand"; break;
+        case BronzeOp::BitOr:  shared = SharedOp::BitOr;  helper = "bronze_dynamic_bitor";  break;
+        case BronzeOp::BitXor: shared = SharedOp::BitXor; helper = "bronze_dynamic_bitxor"; break;
+        case BronzeOp::Shl:    shared = SharedOp::Shl;    helper = "bronze_dynamic_shl";    break;
+        case BronzeOp::Shr:    shared = SharedOp::Shr;    helper = "bronze_dynamic_shr";    break;
+        default: break;
+    }
+    if (Value* called = call_shared(b, shared, {lhs, rhs})) return called;
+    return lower_dynamic_bitwise(prop_lowering_, b, op, lhs, rhs, helper);
+}
+
 Value* IlLowering::dynamic_relational(Builder& b, BronzeOp op, Value* lhs, Value* rhs) {
     const SharedOp shared = op == BronzeOp::RelLt   ? SharedOp::RelLt
                             : op == BronzeOp::RelLe ? SharedOp::RelLe
@@ -127,6 +158,25 @@ void IlLowering::elem_set(Builder& b, Value* obj, Value* index, Value* val, uint
         if (call_shared(b, SharedOp::ElemSet, {obj, boxed_elem_key(b, index), val}, {.mode = mode})) return;
     }
     prop_lowering_.lower_elem_set(b, obj, index, val, mode);
+}
+
+void IlLowering::elem_define(Builder& b, Value* obj, Value* index, Value* val) {
+    if (can_share_op(SharedOp::ElemDefine) && use_shared_ops() && !prop_lowering_.cold_code()) {
+        if (call_shared(b, SharedOp::ElemDefine, {obj, boxed_elem_key(b, index), val})) return;
+    }
+    prop_lowering_.lower_elem_set(b, obj, index, val, kDefineWriteMode);
+}
+
+Value* IlLowering::dynamic_in(Builder& b, Value* obj, Value* key) {
+    if (can_share_op(SharedOp::In) && use_shared_ops() && !prop_lowering_.cold_code()) {
+        if (Value* called = call_shared(b, SharedOp::In, {obj, boxed_elem_key(b, key)})) return called;
+    }
+    return prop_lowering_.lower_has_elem(b, obj, key);
+}
+
+Value* IlLowering::dynamic_instanceof(Builder& b, Value* obj, Value* ctor) {
+    if (Value* called = call_shared(b, SharedOp::InstanceOf, {obj, ctor})) return called;
+    return prop_lowering_.lower_instanceof(b, obj, ctor);
 }
 
 Value* IlLowering::dynamic_strict_eq(Builder& b, Value* lhs, Value* rhs) {
@@ -162,11 +212,17 @@ bool IlLowering::shares_operations() const {
 
 bool IlLowering::can_share_op(SharedOp op) const {
     if (!shares_operations()) return false;
-    const bool is_rel = op == SharedOp::RelLt || op == SharedOp::RelLe || op == SharedOp::RelGt || op == SharedOp::RelGe;
-    if (is_rel && options_.cache_evidence) return false;
+    const bool is_aot_only =
+        op == SharedOp::RelLt || op == SharedOp::RelLe || op == SharedOp::RelGt || op == SharedOp::RelGe ||
+        op == SharedOp::ElemDefine || op == SharedOp::Mod ||
+        op == SharedOp::BitAnd || op == SharedOp::BitOr || op == SharedOp::BitXor ||
+        op == SharedOp::Shl || op == SharedOp::Shr || op == SharedOp::UShr ||
+        op == SharedOp::In || op == SharedOp::InstanceOf;
+    if (is_aot_only && options_.cache_evidence) return false;
     if (!options_.cache_evidence) {
         const SharedSpec& spec = spec_of(op);
         if ((spec.takes & kCache) && prop_lowering_.ic_site_count() == 0) return false;
+        if ((spec.takes & kAotCell) && options_.elem_cell_sites.empty()) return false;
         if (op == SharedOp::ObjectLiteral && options_.object_literals.empty()) return false;
     }
     return true;
@@ -179,9 +235,10 @@ void IlLowering::declare_shared_ops(Module& mod) {
         const SharedOp op = static_cast<SharedOp>(i);
         if (!can_share_op(op)) continue;
         const SharedSpec& spec = spec_of(op);
+        const bool pass_cell = (ev && (spec.takes & kCell)) || (spec.takes & kAotCell);
         std::vector<Type> params(spec.operands, Type::i64());
         const uint32_t numbers = (ev ? 1u : 0u) + ((spec.takes & kCache) ? 2u : 0u) +
-                                 ((ev && (spec.takes & kCell)) ? 1u : 0u) + ((spec.takes & kMode) ? 1u : 0u);
+                                 (pass_cell ? 1u : 0u) + ((spec.takes & kMode) ? 1u : 0u);
         params.insert(params.end(), numbers, Type::i32());
         if (spec.takes & kArgs) params.insert(params.end(), {Type::ptr(), Type::i32()});
         Function* fn = mod.create_function(module_sym(spec.name), spec.result,
@@ -213,9 +270,10 @@ Value* IlLowering::call_shared(Builder& b, SharedOp op, std::initializer_list<Va
                                   given.key_index == PropertyLoweringHelper::kNoKey)) {
         return nullptr;
     }
+    const bool pass_cell = (ev && (spec.takes & kCell)) || (spec.takes & kAotCell);
+    if (pass_cell && !prop_lowering_.elem_cell_number(cell)) return nullptr;
     if (ev) {
         site = prop_lowering_.slow_site();
-        if ((spec.takes & kCell) && !prop_lowering_.elem_cell_number(cell)) return nullptr;
         for (uint32_t arm = 0; arm < kSlowSiteArms; ++arm) {
             if (((spec.armed >> arm) & 1u) && options_.slow_armed) options_.slow_armed->mark(site + arm);
         }
@@ -227,7 +285,7 @@ Value* IlLowering::call_shared(Builder& b, SharedOp op, std::initializer_list<Va
         number(given.ic_index);
         number(given.key_index);
     }
-    if (ev && (spec.takes & kCell)) number(cell);
+    if (pass_cell) number(cell);
     if (spec.takes & kMode) number(given.mode);
     if (spec.takes & kArgs) {
         args.push_back(given.args.argv);
@@ -289,7 +347,8 @@ bool IlLowering::build_shared_body(Function& fn, SharedOp op) {
         shared.key = b.build_load_indexed(Type::i32(), b.build_func_addr(prop_lowering_.key_map_sym()),
                                           b.build_zext_i64(params[next++]), sizeof(uint32_t));
     }
-    if (ev && (spec.takes & kCell)) shared.cell = prop_lowering_.elem_cell_at(b, params[next++]);
+    const bool pass_cell = (ev && (spec.takes & kCell)) || (spec.takes & kAotCell);
+    if (pass_cell) shared.cell = prop_lowering_.elem_cell_at(b, params[next++]);
     if (spec.takes & kMode) shared.mode = params[next++];
     StagedArgs staged;
     if (spec.takes & kArgs) staged = {params[next], params[next + 1]};
@@ -306,8 +365,13 @@ bool IlLowering::build_shared_body(Function& fn, SharedOp op) {
                                                /*is_length=*/false);
             break;
         case SharedOp::ElemSet: prop_lowering_.lower_elem_set(b, params[0], params[1], params[2], 0); break;
+        case SharedOp::ElemDefine:
+            prop_lowering_.lower_elem_set(b, params[0], params[1], params[2], kDefineWriteMode);
+            break;
         case SharedOp::Truthy: result = lower_dynamic_truthy(b, params[0], &prop_lowering_); break;
         case SharedOp::StrictEq: result = lower_dynamic_strict_eq(b, params[0], params[1], &prop_lowering_); break;
+        case SharedOp::In: result = prop_lowering_.lower_has_elem(b, params[0], params[1]); break;
+        case SharedOp::InstanceOf: result = prop_lowering_.lower_instanceof(b, params[0], params[1]); break;
         case SharedOp::CallDynamic:
             result = lower_call_dynamic_inline(this, b, params[0], params[1], {}, &staged);
             break;
@@ -324,6 +388,25 @@ bool IlLowering::build_shared_body(Function& fn, SharedOp op) {
         case SharedOp::Sub: result = arith(BronzeOp::Sub); break;
         case SharedOp::Mul: result = arith(BronzeOp::Mul); break;
         case SharedOp::Div: result = arith(BronzeOp::Div); break;
+        case SharedOp::Mod: result = lower_dynamic_mod(prop_lowering_, b, params[0], params[1]); break;
+        case SharedOp::BitAnd:
+            result = lower_dynamic_bitwise(prop_lowering_, b, BronzeOp::BitAnd, params[0], params[1], "bronze_dynamic_bitand");
+            break;
+        case SharedOp::BitOr:
+            result = lower_dynamic_bitwise(prop_lowering_, b, BronzeOp::BitOr, params[0], params[1], "bronze_dynamic_bitor");
+            break;
+        case SharedOp::BitXor:
+            result = lower_dynamic_bitwise(prop_lowering_, b, BronzeOp::BitXor, params[0], params[1], "bronze_dynamic_bitxor");
+            break;
+        case SharedOp::Shl:
+            result = lower_dynamic_bitwise(prop_lowering_, b, BronzeOp::Shl, params[0], params[1], "bronze_dynamic_shl");
+            break;
+        case SharedOp::Shr:
+            result = lower_dynamic_bitwise(prop_lowering_, b, BronzeOp::Shr, params[0], params[1], "bronze_dynamic_shr");
+            break;
+        case SharedOp::UShr:
+            result = lower_dynamic_bitwise(prop_lowering_, b, BronzeOp::UShr, params[0], params[1], "bronze_dynamic_ushr");
+            break;
         case SharedOp::RelLt:
             result = lower_dynamic_relational(prop_lowering_, b, BronzeOp::RelLt, params[0], params[1], "bronze_rel_lt");
             break;

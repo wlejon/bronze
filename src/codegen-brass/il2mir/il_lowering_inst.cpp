@@ -528,7 +528,7 @@ bool IlLowering::lower_instruction(
             Value* key = get_opd(1);
             if (!key) return false;
             Value* val = ensure_type(get_opd(2), Type::i64(), b);
-            prop_lowering_.lower_elem_set(b, obj, key, val, kDefineWriteMode);
+            elem_define(b, obj, key, val);
             break;
         }
 

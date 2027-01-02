@@ -24,8 +24,9 @@ class IlLowering;
 
 // The operations with a shared form (il_lowering_shared.cpp).
 enum class SharedOp : uint8_t {
-    PropGet, LengthGet, PropSet, ElemGet, ElemSet, Add, Sub, Mul, Div, RelLt, RelLe, RelGt, RelGe, Truthy, StrictEq,
-    CallDynamic, MethodCall, Construct, ObjectLiteral, Count
+    PropGet, LengthGet, PropSet, ElemGet, ElemSet, ElemDefine, Add, Sub, Mul, Div, Mod,
+    BitAnd, BitOr, BitXor, Shl, Shr, UShr, RelLt, RelLe, RelGt, RelGe, Truthy, StrictEq,
+    In, InstanceOf, CallDynamic, MethodCall, Construct, ObjectLiteral, Count
 };
 
 // What a shared operation's site gives it beside its operands, of what the
@@ -128,12 +129,19 @@ public:
     bool is_number_slot_key(uint32_t key) const;
     // `+ - * /` on two Values, shared or inline.
     Value* dynamic_arith(Builder& b, BronzeOp op, Value* lhs, Value* rhs);
+    // `%` on two Values, shared (AOT) or inline.
+    Value* dynamic_mod(Builder& b, Value* lhs, Value* rhs);
+    // `& | ^ << >> >>>` on two Values, shared (AOT) or inline.
+    Value* dynamic_bitwise(Builder& b, BronzeOp op, Value* lhs, Value* rhs);
     // `< <= > >=` on two Values, shared (AOT) or inline.
     Value* dynamic_relational(Builder& b, BronzeOp op, Value* lhs, Value* rhs);
     // `obj[index]`, shared or inline.
     Value* elem_get(Builder& b, Value* obj, Value* index);
-    // `obj[index] = val`, and `===` on two Values, likewise.
+    // `obj[index] = val`, computed property define, `in`, `instanceof`, and `===`.
     void elem_set(Builder& b, Value* obj, Value* index, Value* val, uint32_t mode);
+    void elem_define(Builder& b, Value* obj, Value* index, Value* val);
+    Value* dynamic_in(Builder& b, Value* obj, Value* key);
+    Value* dynamic_instanceof(Builder& b, Value* obj, Value* ctor);
     Value* dynamic_strict_eq(Builder& b, Value* lhs, Value* rhs);
     // Whether the instruction being lowered is in a block with a handler,
     // where a call must be one route_exception_edges can make an invoke of.

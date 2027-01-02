@@ -287,9 +287,12 @@ private:
                                                                                        : nullptr;
         const bool isSharedOperator =
             name == "__bronze_shared_add" || name == "__bronze_shared_sub" || name == "__bronze_shared_mul" ||
-            name == "__bronze_shared_div" || name == "__bronze_shared_rel_lt" || name == "__bronze_shared_rel_le" ||
-            name == "__bronze_shared_rel_gt" || name == "__bronze_shared_rel_ge" || name == "__bronze_shared_truthy" ||
-            name == "__bronze_shared_strict_eq";
+            name == "__bronze_shared_div" || name == "__bronze_shared_mod" ||
+            name == "__bronze_shared_bitand" || name == "__bronze_shared_bitor" || name == "__bronze_shared_bitxor" ||
+            name == "__bronze_shared_shl" || name == "__bronze_shared_shr" || name == "__bronze_shared_ushr" ||
+            name == "__bronze_shared_rel_lt" || name == "__bronze_shared_rel_le" ||
+            name == "__bronze_shared_rel_gt" || name == "__bronze_shared_rel_ge" ||
+            name == "__bronze_shared_truthy" || name == "__bronze_shared_strict_eq";
         const bool inlined = callee && !callee->blocks().empty() &&
                              (name.find("loose_eq") != std::string_view::npos ||
                               name.find("bronze_rel_") != std::string_view::npos ||

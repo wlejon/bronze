@@ -241,7 +241,8 @@ Value* lower_method_call_inline(IlLowering* lowering, Builder& b, Value* recv, V
     const auto count = [&] { return staged ? staged->argc : b.build_iconst_i32(static_cast<int32_t>(argc)); };
     const auto stage = [&] { return staged ? staged->argv : lowering->stage_argv(b, args); };
     const ArrayMethod array_method = array_method_of(lowering, key_index, argc);
-    if (!staged && array_method == ArrayMethod::None && lowering->use_shared_ops()) {
+    if (!staged && (array_method == ArrayMethod::None || !lowering->options().cache_evidence) &&
+        lowering->use_shared_ops()) {
         Value* argv = lowering->stage_argv(b, args);
         if (Value* called = lowering->call_shared(b, SharedOp::MethodCall, {recv},
                                                   {.ic_index = ic_index, .key_index = key_index, .args = {argv, argc}})) {

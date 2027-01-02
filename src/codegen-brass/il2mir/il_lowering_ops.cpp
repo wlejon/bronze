@@ -487,7 +487,7 @@ bool lower_ops_instruction(
             if (res_type == Type::i64()) {
                 op0 = lowering->ensure_type(op0, Type::i64(), b);
                 op1 = lowering->ensure_type(op1, Type::i64(), b);
-                res_val = lower_dynamic_mod(lowering->prop_lowering(), b, op0, op1);
+                res_val = lowering->dynamic_mod(b, op0, op1);
             } else if (res_type == Type::f64()) {
                 op0 = lowering->ensure_type(op0, Type::f64(), b);
                 op1 = lowering->ensure_type(op1, Type::f64(), b);
@@ -525,14 +525,7 @@ bool lower_ops_instruction(
             if (res_type == Type::i64()) {
                 Value* op0 = lowering->ensure_type(get_opd(0), Type::i64(), b);
                 Value* op1 = lowering->ensure_type(get_opd(1), Type::i64(), b);
-                const char* helper =
-                    inst_ast.op == BronzeOp::BitAnd ? "bronze_dynamic_bitand" :
-                    inst_ast.op == BronzeOp::BitOr  ? "bronze_dynamic_bitor" :
-                    inst_ast.op == BronzeOp::BitXor ? "bronze_dynamic_bitxor" :
-                    inst_ast.op == BronzeOp::Shl    ? "bronze_dynamic_shl" :
-                    inst_ast.op == BronzeOp::Shr    ? "bronze_dynamic_shr" :
-                                                      "bronze_dynamic_ushr";
-                res_val = lower_dynamic_bitwise(lowering->prop_lowering(), b, inst_ast.op, op0, op1, helper);
+                res_val = lowering->dynamic_bitwise(b, inst_ast.op, op0, op1);
                 return true;
             }
             Value* op0 = lowering->ensure_type(get_opd(0), Type::i32(), b);
@@ -921,7 +914,7 @@ bool lower_ops_instruction(
         case BronzeOp::InstanceOf: {
             Value* op0 = lowering->ensure_type(get_opd(0), Type::i64(), b);
             Value* op1 = lowering->ensure_type(get_opd(1), Type::i64(), b);
-            res_val = lowering->prop_lowering().lower_instanceof(b, op0, op1);
+            res_val = lowering->dynamic_instanceof(b, op0, op1);
             if (lowering) lowering->note_boolean(res_val);
             return true;
         }
@@ -930,7 +923,7 @@ bool lower_ops_instruction(
             Value* op1 = lowering->ensure_type(get_opd(1), Type::i64(), b);
             Value* op0 = get_opd(0);
             if (!op0) return false;
-            res_val = lowering->prop_lowering().lower_has_elem(b, op1, op0);
+            res_val = lowering->dynamic_in(b, op1, op0);
             return true;
         }
 
