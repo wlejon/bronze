@@ -12,29 +12,81 @@ namespace bronze::runtime::sampling {
 
 namespace {
 
-// Where RtlVirtualUnwind will read `entry`'s frame from: its frame register
-// less its offset once the prologue has set it, else RSP. The thread may have
-// been stopped where that register already holds the caller's value, any number
-// at all, and the unwinder reads through it unasked. (A fault there cannot be
-// caught and passed over: its dispatch may want a lock the stopped thread has.)
-uint64_t frameBase(const CONTEXT& ctx, uintptr_t imageBase, const RUNTIME_FUNCTION& entry) {
-    if (entry.UnwindData & 1) return ctx.Rsp;   // (it names another entry, not its own data)
-    const auto* info = reinterpret_cast<const uint8_t*>(imageBase + entry.UnwindData);
-    const uint8_t prologue = info[1], codes = info[2], reg = info[3] & 15, offset = info[3] >> 4;
-    if (reg == 0) return ctx.Rsp;
-    const uint64_t at = ctx.Rip - (imageBase + entry.BeginAddress);
-    bool set = at >= prologue;
-    // (Inside the prologue: whether its UWOP_SET_FPREG has run.)
-    for (uint32_t i = 0; !set && i < codes;) {
-        const uint8_t when = info[4 + i * 2], op = info[5 + i * 2] & 15, arg = info[5 + i * 2] >> 4;
-        if (op == 3) {
-            set = at >= when;
-            break;
+// Whether all that RtlVirtualUnwind will read to undo `entry`'s frame lies on
+// the stack [lo, hi): its codes gone through as it will, each address looked at
+// before it is read. The thread may have been stopped where the frame register
+// holds the caller's value, any number at all, or in a part of a function
+// whose frame is described by another part (chained), and the unwinder reads
+// through it unasked. (A fault there cannot be caught and passed over: its
+// dispatch may want a lock the stopped thread has.)
+bool staysOnStack(const CONTEXT& ctx, uintptr_t imageBase, const RUNTIME_FUNCTION* entry, uint64_t lo, uint64_t hi) {
+    uint64_t regs[16];   // (CONTEXT holds them in the order they are numbered.)
+    for (int r = 0; r < 16; ++r) regs[r] = (&ctx.Rax)[r];
+    uint64_t& rsp = regs[4];
+    const auto readable = [&](uint64_t at, uint64_t bytes) { return at >= lo && at < hi && hi - at >= bytes; };
+    const auto word = [](uint64_t at) { return *reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(at)); };
+    bool whole = false;   // a chained part's prologue has run, all of it
+    for (int part = 0; part < 8; ++part) {
+        if (entry->UnwindData & 1) {   // (It names another entry, not its own data.)
+            entry = reinterpret_cast<const RUNTIME_FUNCTION*>(imageBase + entry->UnwindData - 1);
+            continue;
         }
-        i += op == 1 ? (arg == 0 ? 2 : 3) : (op == 4 || op == 8) ? 2 : (op == 5 || op == 9) ? 3 : 1;
+        const auto* info = reinterpret_cast<const uint8_t*>(imageBase + entry->UnwindData);
+        const uint32_t flags = info[0] >> 3, codes = info[2], reg = info[3] & 15, offset = (info[3] >> 4) * 16u;
+        const uint64_t at = ctx.Rip - (imageBase + entry->BeginAddress);
+        if (at >= info[1]) whole = true;
+        const auto code = [&](uint32_t i) { return static_cast<uint32_t>(info[4 + i * 2] | info[5 + i * 2] << 8); };
+        const auto slots = [](uint32_t op, uint32_t arg) {
+            return op == 1 ? (arg == 0 ? 2u : 3u) : op == 4 || op == 8 ? 2u : op == 5 || op == 9 ? 3u : 1u;
+        };
+        // What the saves are counted from: the frame register once it is set.
+        uint64_t frame = rsp;
+        if (reg != 0) {
+            bool set = whole;
+            for (uint32_t i = 0; !set && i < codes;) {
+                const uint32_t op = info[5 + i * 2] & 15, arg = info[5 + i * 2] >> 4;
+                if (op == 3) set = at >= info[4 + i * 2];
+                i += slots(op, arg);
+            }
+            if (set) frame = regs[reg] - offset;
+        }
+        for (uint32_t i = 0; i < codes;) {
+            const uint32_t op = info[5 + i * 2] & 15, arg = info[5 + i * 2] >> 4, n = slots(op, arg);
+            if (i + n > codes) return false;
+            if (whole || at >= info[4 + i * 2]) {
+                const uint32_t away = n == 3 ? code(i + 1) | code(i + 2) << 16 : n == 2 ? code(i + 1) : 0;
+                switch (op) {
+                case 0:   // a push
+                    if (!readable(rsp, 8)) return false;
+                    if (arg != 4) regs[arg] = word(rsp);
+                    rsp += 8;
+                    break;
+                case 1: rsp += n == 3 ? away : away * 8u; break;
+                case 2: rsp += arg * 8u + 8u; break;
+                case 3: rsp = regs[reg] - offset; break;
+                case 4:   // a register saved
+                case 5: {
+                    const uint64_t from = frame + (op == 4 ? away * 8u : away);
+                    if (!readable(from, 8)) return false;
+                    if (arg != 4) regs[arg] = word(from);
+                    break;
+                }
+                case 8:
+                case 9:
+                    if (!readable(frame + (op == 8 ? away * 16u : away), 16)) return false;
+                    break;
+                case 6:   // (where an epilogue lies)
+                case 7: break;
+                default: return false;   // a machine frame: the kernel's
+                }
+            }
+            i += n;
+        }
+        if (!(flags & UNW_FLAG_CHAININFO)) return readable(rsp, 8);   // the return address
+        entry = reinterpret_cast<const RUNTIME_FUNCTION*>(info + 4 + ((codes + 1u) & ~1u) * 2u);
+        whole = true;
     }
-    // (CONTEXT holds the sixteen registers in the order they are numbered.)
-    return set ? (&ctx.Rax)[reg] - uint64_t(offset) * 16 : ctx.Rsp;
+    return false;
 }
 
 }  // namespace
@@ -72,8 +124,7 @@ uint32_t walkStack(const void* context, uint64_t* pcs, uint64_t* sps, uint32_t m
             ctx.Rsp += 8;
             continue;
         }
-        const uint64_t base = frameBase(ctx, imageBase, *static_cast<const RUNTIME_FUNCTION*>(entry));
-        if (base < stackLo || base >= stackHi) break;
+        if (!staysOnStack(ctx, imageBase, static_cast<const RUNTIME_FUNCTION*>(entry), stackLo, stackHi)) break;
         void* handlerData = nullptr;
         DWORD64 establisher = 0;
         ::RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, ctx.Rip,
