@@ -155,6 +155,9 @@ struct EvalOptions {
     // unchanged program skips parsing, inference and lowering next time.
     // Empty: no cache. Bounded to `codeCacheMaxBytes`, oldest entries first.
     std::string codeCacheDir = {};
+    // Entries that came with the program, finished: looked at before
+    // `codeCacheDir`, never written. Only one with its native module counts.
+    std::string codeCacheBrought = {};
     uint64_t codeCacheMaxBytes = uint64_t{256} << 20;
     // The unit's native module (seconds of compiling behind the program, and
     // megabytes of the cache) is built only once the unit comes a second time,

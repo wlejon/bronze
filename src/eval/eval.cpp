@@ -733,6 +733,24 @@ std::unique_ptr<CompiledScript> compileEntry(std::string_view entryText, bool en
         if (!evidence) res->resName = "__bronze_eval_res_c" + key->hex().substr(0, 16);
         cache::Hit hit;
         std::string why;
+        const auto brought = [&] {
+            if (options.codeCacheBrought.empty() || !persistentForNative || !cache::hasNativeModule(options.codeCacheBrought, *key))
+                return false;
+            return cache::load(options.codeCacheBrought, *key, entryText, modOpts.moduleRoots, options.retainSource, hit,
+                               why, /*allowNative=*/true, modOpts.accessCheck) && hit.hasNativeModule;
+        };
+        if (brought()) {
+            timer.mark("brought code");
+            res->cacheStatus = CodeCacheStatus::Hit;
+            res->cacheNote = "came with the program";
+            res->resName = hit.resName;
+            res->nativeModule = std::move(hit.nativeModule);
+            res->nativeFallbackEntryText = std::string(entryText);
+            res->success = true;
+            reportProgress(options, "done", 1.0);
+            return res;
+        }
+        hit = {};
         if (cache::load(options.codeCacheDir, *key, entryText, modOpts.moduleRoots, options.retainSource, hit, why,
                         persistentForNative, modOpts.accessCheck)) {
             timer.mark("cache load");

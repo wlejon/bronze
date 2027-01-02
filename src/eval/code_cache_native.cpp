@@ -465,6 +465,11 @@ bool tryLoadNativeModule(const std::string& dir, const Digest& key, uint64_t bzc
 #endif
 }
 
+bool hasNativeModule(const std::string& dir, const Digest& key) {
+    std::error_code ec;
+    return fs::is_regular_file(nativeModuleFile(dir, key), ec);
+}
+
 void invalidateNativeModule(const std::string& dir, const Digest& key) {
     if (dir.empty()) return;
     std::error_code ec;

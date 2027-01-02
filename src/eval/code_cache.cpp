@@ -136,6 +136,15 @@ std::string binaryIdentity() {
     std::error_code ec;
     const auto size = std::filesystem::file_size(self, ec);
     if (ec) return {};
+#ifdef _WIN32
+    // An image says itself which build it is: its headers hold when it was linked,
+    // the sizes of its sections and its checksum. So a copy of it elsewhere, on
+    // another computer too, is the same binary, and code made for one runs on all.
+    std::ifstream image(self, std::ios::binary);
+    std::string head(4096, '\0');
+    if (image.read(head.data(), static_cast<std::streamsize>(head.size())))
+        return "image|" + std::to_string(size) + "|" + hashBytes(head).hex();
+#endif
     const auto mtime = std::filesystem::last_write_time(self, ec);
     if (ec) return {};
     return self.generic_string() + "|" + std::to_string(size) + "|" +
