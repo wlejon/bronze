@@ -17,15 +17,21 @@ namespace il2mir {
 bool IlLowering::lower_body(size_t i, Module& mod, Function* target) {
     // A deferred body is converted now, the first time it is lowered.
     if (current_ast_->functions[i].body_deferred && current_ast_->functions[i].blocks.empty()) {
-        if (deferred_ast_ != current_ast_ || !options_.deferred_body ||
-            !options_.deferred_body(i, deferred_ast_->functions[i])) {
+        if (deferred_ast_ != current_ast_ || !options_.deferred_body) {
             if (diag_) diag_->error("deferred body of '" + resolved_names_[i] + "' did not read");
             has_error_ = true;
             return false;
         }
+        const bool prev_superseded = current_ast_->functions[i].superseded_generic;
+        if (!options_.deferred_body(i, deferred_ast_->functions[i])) {
+            if (diag_) diag_->error("deferred body of '" + resolved_names_[i] + "' did not read");
+            has_error_ = true;
+            return false;
+        }
+        deferred_ast_->functions[i].superseded_generic = prev_superseded;
     }
     current_fn_idx_ = i;
-    prop_lowering_.set_cold_code(current_ast_->functions[i].cold);
+    prop_lowering_.set_cold_code(is_cold_function(current_ast_->functions[i]));
     return lower_function(current_ast_->functions[i], mod, resolved_names_[i], target);
 }
 

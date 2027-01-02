@@ -102,6 +102,11 @@ public:
     Value* call_shared(Builder& b, SharedOp op, std::initializer_list<Value*> operands, const SharedArgs& site = {});
     // Whether this module has shared operations.
     bool shares_operations() const;
+    // Whether `fn_ast` should be lowered compactly and marked cold in MIR.
+    bool is_cold_function(const BronzeFunction& fn_ast) const noexcept {
+        return fn_ast.cold || (fn_ast.superseded_generic && !options_.count_slow_sites &&
+                               !options_.in_process && !options_.companion);
+    }
     // An object literal of these values (their bits) as a call of the shared
     // one, or null, and that one's body.
     Value* shared_object_literal(Builder& b, const BronzeInstruction& inst, uint32_t inline_slots,

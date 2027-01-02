@@ -42,6 +42,7 @@ bool is_call_il_op(BronzeOp op) {
 // the stores happen right before the call.
 uint32_t argv_block_words(const IlLowering* lowering, const BronzeFunction& fn_ast) {
     uint32_t widest = 0;
+    const bool cold_fn = lowering->is_cold_function(fn_ast);
     for (const auto& blk : fn_ast.blocks) {
         for (const auto& inst : blk.instructions) {
             const bool stages = inst.op == BronzeOp::MethodCall || inst.op == BronzeOp::Construct ||
@@ -57,8 +58,10 @@ uint32_t argv_block_words(const IlLowering* lowering, const BronzeFunction& fn_a
             if (inst.op == BronzeOp::ObjectLiteral) {
                 widest = std::max<uint32_t>(widest, static_cast<uint32_t>(2 * inst.operands.size()));
             }
-            // The first tiers' array literal (and cold functions') is a call (il_lowering_literal.cpp).
-            if (inst.op == BronzeOp::ArrayLiteral && (lowering->shares_operations() || fn_ast.cold) &&
+            // The first tiers' array literal (and cold functions'/blocks') is a call (il_lowering_literal.cpp).
+            if (inst.op == BronzeOp::ArrayLiteral &&
+                (lowering->shares_operations() || cold_fn ||
+                 (blk.cold && lowering->options().in_process && !lowering->options().count_slow_sites)) &&
                 inst.operands.size() <= kStagedArrayLiteralMax) {
                 widest = std::max<uint32_t>(widest, static_cast<uint32_t>(inst.operands.size()));
             }

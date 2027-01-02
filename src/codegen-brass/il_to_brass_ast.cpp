@@ -715,6 +715,12 @@ il2mir::BronzeModuleAST lowerToBrassAst(
     // across the bounded worker pool. Read keys are sorted and deduplicated
     // below, keeping output byte-identical at any thread count.
     const size_t count = module.functions.size();
+    std::vector<uint8_t> superseded(count, 0);
+    for (size_t i = 0; i < count; ++i) {
+        const il::Function& f = module.functions[i];
+        if (f.blocks.empty()) continue;
+        if (f.isSpeculated() && f.speculatedFrom < count) superseded[f.speculatedFrom] = 1;
+    }
     const size_t threads = count >= 64 ? threadsForWork(buildThreads, count, count, 64) : 1;
     std::vector<std::vector<uint32_t>> chunkKeys(threads);
     auto convertRange = [&](size_t chunk) {
@@ -724,6 +730,10 @@ il2mir::BronzeModuleAST lowerToBrassAst(
             const bool skipBody = deferred && fnIdx < deferred->deferred.size() && deferred->deferred[fnIdx] != 0;
             ast.functions[fnIdx] = convertFunction(module.functions[fnIdx], fnIdx, uniqueNames, ctx,
                                                    globalReadKeys ? &chunkKeys[chunk] : nullptr, skipBody);
+            if (superseded[fnIdx] && !module.functions[fnIdx].isSpeculated() &&
+                !module.functions[fnIdx].isOptimistic()) {
+                ast.functions[fnIdx].superseded_generic = true;
+            }
         }
     };
     if (threads == 1) {

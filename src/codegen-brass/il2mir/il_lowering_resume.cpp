@@ -412,7 +412,10 @@ bool IlLowering::build_resume_twins(Module& mod) {
                              brass::threads_for_work(options_.build_threads, drafts.size(), total, kMinTwinBlocksPerThread),
                              [&](size_t i) { ok[i] = brass::finish_resume_twin(drafts[i], &failed[i]) ? 1 : 0; });
     for (size_t i = 0; i < drafts.size(); ++i) {
-        if (ok[i]) continue;
+        if (ok[i]) {
+            if (drafted_from[i]->is_cold()) drafts[i].twin->set_cold(true);
+            continue;
+        }
         has_error_ = true;
         if (diag_) {
             diag_->error(SourceLocation("", 0, 0),

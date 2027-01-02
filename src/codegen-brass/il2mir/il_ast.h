@@ -334,6 +334,9 @@ struct BronzeFunction {
     // harvest the build spent saw it run seldom or never (il.h
     // Function::heat; il_to_brass_ast.cpp).
     bool cold = false;
+    // True for a plain generic G function superseded by a speculated ($spec) or
+    // optimistic ($opt) copy (il_to_brass_ast.cpp). Never set on $spec/$opt.
+    bool superseded_generic = false;
     // A cold function's ENTRY COUNTER in the image's cold-entry table
     // (TranslatorOptions::cold_entry_count; UINT32_MAX: none): what says,
     // after a run of a module built on a harvest, that the run entered often

@@ -762,6 +762,14 @@ bool IlLowering::lower_function(const BronzeFunction& fn_ast, Module& mod, const
         // The IL's own cold mark (a profiled region's slow copy): brass sinks
         // it, and the blocks only it enters go with it.
         if (blk_ast.cold) bb->set_cold();
+        struct ColdCodeGuard {
+            PropertyLoweringHelper& pl;
+            bool prev;
+            ~ColdCodeGuard() { pl.set_cold_code(prev); }
+        } cold_guard{prop_lowering_, prop_lowering_.cold_code()};
+        if (blk_ast.cold && options_.in_process && !options_.count_slow_sites) {
+            prop_lowering_.set_cold_code(true);
+        }
         b.position_at_end(bb);
         // The loop count of a build made to be harvested, at each header.
         if (fn_ast.entry_slow_site != UINT32_MAX && loop_headers[blk_ptr - fn_ast.blocks.data()] != 0) {

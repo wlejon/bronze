@@ -408,7 +408,7 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
         fn->set_allow_fp_reassociation(options_.allow_fp_reassociation);
         // A companion's function is compiled when it gets hot, and then as
         // any other.
-        fn->set_cold(fn_ast.cold && !options_.companion);
+        fn->set_cold(is_cold_function(fn_ast) && !options_.companion);
 
         if (fn_name != "main" && !fn_ast.is_coroutine_body() && !options_.companion) {
             std::vector<Type> wrapper_param_types = {Type::i64(), Type::i64(), Type::i32(), Type::ptr()};
@@ -418,7 +418,7 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
                 Span<const Type>(wrapper_param_types.data(), wrapper_param_types.size()));
             wfn->set_allow_fp_reassociation(options_.allow_fp_reassociation);
             wfn->set_allow_tail_calls(true);
-            wfn->set_cold(fn_ast.cold && !options_.companion);
+            wfn->set_cold(is_cold_function(fn_ast) && !options_.companion);
         }
     }
 
