@@ -5,7 +5,10 @@
 #include <string>
 #include <vector>
 
-namespace bronze::runtime::web_detail {
+namespace bronze::support::deflate {
+
+inline constexpr uint32_t kCompressedSourceFlag = 0x80000000u;
+inline constexpr uint32_t kMaxInflateSourceBytes = 64u * 1024u * 1024u;
 
 enum class DeflateFormat : uint8_t {
     Raw = 0,   // "deflate-raw" (RFC 1951)
@@ -15,6 +18,10 @@ enum class DeflateFormat : uint8_t {
 
 uint32_t crc32Update(uint32_t crc, const uint8_t* data, size_t len);
 uint32_t adler32Update(uint32_t adler, const uint8_t* data, size_t len);
+
+// One-shot helpers for compiler-emitted rodata blobs.
+std::vector<uint8_t> deflateRaw(const uint8_t* data, size_t len);
+bool inflateRawExact(const uint8_t* data, size_t len, uint32_t expectedLen, std::string& out);
 
 // Self-contained streaming RFC 1951 / 1950 / 1952 compressor.
 class Deflater {
@@ -55,6 +62,8 @@ public:
     // Signals end-of-stream; validates completeness and trailers.
     bool finish(std::vector<uint8_t>& out, std::string& err);
 
+    void setMaxOutput(size_t maxBytes) noexcept { maxOutput_ = maxBytes; }
+
 private:
     struct HuffTable {
         int maxBits = 0;
@@ -86,7 +95,7 @@ private:
     void alignToByte();
     bool readByte(uint8_t& b);
     int decodeSymbol(const HuffTable& t, int& outSym);
-    void emitByte(uint8_t b, std::vector<uint8_t>& out);
+    bool emitByte(uint8_t b, std::vector<uint8_t>& out, std::string& err);
     bool step(std::vector<uint8_t>& out, std::string& err);
     bool parseHeader(std::string& err);
     bool parseTrailer(std::string& err);
@@ -128,6 +137,7 @@ private:
     uint32_t totalOut_ = 0;
     uint32_t crc_ = 0;
     uint32_t adler_ = 1;
+    size_t maxOutput_ = static_cast<size_t>(-1);
 };
 
-}  // namespace bronze::runtime::web_detail
+}  // namespace bronze::support::deflate

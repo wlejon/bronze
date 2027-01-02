@@ -196,6 +196,7 @@ private:
     // (il2mir::TranslatorOptions `slow_armed`), for buildObjectFile to lay out
     // before the counters; null when it counted none.
     std::shared_ptr<il2mir::SlowArmedBits> slowArmed_;
+    std::vector<std::vector<uint8_t>> compressedSources_;
     const codegen::ColdCompanionInputs* companion_ = nullptr;
     // The image buildObjectFile is building: its interpreted functions
     // (il2mir::TranslatorOptions::interpreted), empty for none.

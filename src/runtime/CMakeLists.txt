@@ -98,7 +98,6 @@ bronze_add_module(runtime
         builtin_web_crypto_headers.cpp
         builtin_web_subtle.cpp
         builtin_web_subtle_kdf.cpp
-        web_deflate.cpp
         web_crypto_primitives.cpp
         builtin_generator.cpp
         builtin_async_generator.cpp
@@ -266,6 +265,7 @@ bronze_add_module(runtime
         abi
         json
         regex
+        support
     TEST_SOURCES
         conversion_tests.cpp
         decimal_tests.cpp

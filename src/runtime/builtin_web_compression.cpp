@@ -1,5 +1,5 @@
 #include "runtime/builtin_web_internal.h"
-#include "runtime/web_deflate.h"
+#include "support/deflate.h"
 
 #include <cstdint>
 #include <memory>
@@ -23,6 +23,10 @@
 #include "runtime/value.h"
 
 namespace bronze::runtime::web_detail {
+
+using bronze::support::deflate::DeflateFormat;
+using bronze::support::deflate::Deflater;
+using bronze::support::deflate::Inflater;
 
 namespace {
 

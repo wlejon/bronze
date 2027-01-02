@@ -1,10 +1,10 @@
-#include "runtime/web_deflate.h"
+#include "support/deflate.h"
 
 #include <algorithm>
 #include <array>
 #include <cstring>
 
-namespace bronze::runtime::web_detail {
+namespace bronze::support::deflate {
 
 namespace {
 
@@ -398,13 +398,19 @@ int Inflater::decodeSymbol(const HuffTable& t, int& outSym) {
     return -1;
 }
 
-void Inflater::emitByte(uint8_t b, std::vector<uint8_t>& out) {
+bool Inflater::emitByte(uint8_t b, std::vector<uint8_t>& out, std::string& err) {
+    if (static_cast<size_t>(totalOut_) >= maxOutput_) {
+        err = "DecompressionStream: output limit exceeded";
+        state_ = State::Error;
+        return false;
+    }
     out.push_back(b);
     window_[winPos_] = b;
     winPos_ = (winPos_ + 1) & 32767u;
     ++totalOut_;
     if (format_ == DeflateFormat::Gzip) crc_ = crc32Update(crc_, &b, 1);
     else if (format_ == DeflateFormat::Zlib) adler_ = adler32Update(adler_, &b, 1);
+    return true;
 }
 
 bool Inflater::parseHeader(std::string& err) {
@@ -544,7 +550,7 @@ bool Inflater::step(std::vector<uint8_t>& out, std::string& err) {
             uint8_t b = 0;
             while (storedRem_ > 0) {
                 if (!readByte(b)) return false;
-                emitByte(b, out);
+                if (!emitByte(b, out, err)) return false;
                 --storedRem_;
             }
             state_ = finalBlock_ ? (format_ == DeflateFormat::Raw ? State::Done : State::Trailer)
@@ -656,7 +662,7 @@ bool Inflater::step(std::vector<uint8_t>& out, std::string& err) {
                     return false;
                 }
                 if (sym < 256) {
-                    emitByte(static_cast<uint8_t>(sym), out);
+                    if (!emitByte(static_cast<uint8_t>(sym), out, err)) return false;
                 } else if (sym == 256) {
                     state_ = finalBlock_ ? (format_ == DeflateFormat::Raw ? State::Done : State::Trailer)
                                          : State::BlockHeader;
@@ -698,7 +704,7 @@ bool Inflater::step(std::vector<uint8_t>& out, std::string& err) {
                 }
                 for (int i = 0; i < matchLen_; ++i) {
                     const uint8_t b = window_[(winPos_ - static_cast<size_t>(matchDist_)) & 32767u];
-                    emitByte(b, out);
+                    if (!emitByte(b, out, err)) return false;
                 }
             }
             return true;
@@ -714,7 +720,7 @@ bool Inflater::step(std::vector<uint8_t>& out, std::string& err) {
             }
             for (int i = 0; i < matchLen_; ++i) {
                 const uint8_t b = window_[(winPos_ - static_cast<size_t>(matchDist_)) & 32767u];
-                emitByte(b, out);
+                if (!emitByte(b, out, err)) return false;
             }
             state_ = State::DecodeSym;
             return true;
@@ -756,7 +762,10 @@ bool Inflater::push(const uint8_t* data, size_t len, std::vector<uint8_t>& out, 
         if (!step(out, err)) break;
     }
     compactInput();
-    if (state_ == State::Error) return false;
+    if (state_ == State::Error) {
+        if (err.empty()) err = "DecompressionStream: output limit exceeded";
+        return false;
+    }
     if (state_ == State::Done) {
         alignToByte();
         if (bitCount_ >= 8 || inPos_ < inBuf_.size()) {
@@ -778,4 +787,31 @@ bool Inflater::finish(std::vector<uint8_t>& out, std::string& err) {
     return true;
 }
 
-}  // namespace bronze::runtime::web_detail
+std::vector<uint8_t> deflateRaw(const uint8_t* data, size_t len) {
+    std::vector<uint8_t> out;
+    if (len == 0) return out;
+    out.reserve(len / 2 + 16);
+    Deflater d(DeflateFormat::Raw);
+    d.push(data, len, out);
+    d.finish(out);
+    return out;
+}
+
+bool inflateRawExact(const uint8_t* data, size_t len, uint32_t expectedLen, std::string& out) {
+    out.clear();
+    if (len > 0 && !data) return false;
+    if (expectedLen > kMaxInflateSourceBytes) return false;
+    if (expectedLen == 0) return len == 0;
+    std::vector<uint8_t> buf;
+    buf.reserve(std::min<size_t>(expectedLen, 1u << 20));
+    Inflater inf(DeflateFormat::Raw);
+    inf.setMaxOutput(expectedLen);
+    std::string err;
+    if (!inf.push(data, len, buf, err) || !inf.finish(buf, err) || buf.size() != expectedLen) {
+        return false;
+    }
+    out.assign(reinterpret_cast<const char*>(buf.data()), buf.size());
+    return true;
+}
+
+}  // namespace bronze::support::deflate

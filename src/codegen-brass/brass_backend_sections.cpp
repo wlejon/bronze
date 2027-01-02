@@ -190,37 +190,50 @@ void emitIcIdentity(ObjectFile& obj, Section& roSec, int32_t roIdx, const std::s
 
 void emitSourceTextsAndEntries(ObjectFile& obj, Section& roSec, int32_t roIdx,
                                const std::string& entrySymbol, const il::Module& module,
-                               const std::vector<std::string>& uniqueNames) {
+                               const std::vector<std::string>& uniqueNames,
+                               const std::vector<std::vector<uint8_t>>* compressedSources) {
+    struct ActiveFile { uint16_t file; uint32_t entryCount; };
+    std::vector<ActiveFile> active;
+    // Pass 1: emit all source text blobs (1-aligned) with no interleaved padding.
     for (uint16_t file = 0; file < module.sourceTexts.size(); ++file) {
         // A coroutine body shares its stub's source span, and the stub is the
         // function object `toString` is asked about; the body has no wrapper.
-        auto hasEntry = [&](size_t i) {
-            const auto& fn = module.functions[i];
-            return fn.sourceFile == file && fn.sourceEnd > fn.sourceBegin &&
-                   uniqueNames[i] != "main" && !fn.isCoroutineBody();
-        };
         uint32_t entryCount = 0;
         for (size_t i = 0; i < module.functions.size(); ++i) {
-            if (hasEntry(i)) entryCount++;
+            const auto& fn = module.functions[i];
+            if (fn.sourceFile == file && fn.sourceEnd > fn.sourceBegin &&
+                uniqueNames[i] != "main" && !fn.isCoroutineBody()) {
+                entryCount++;
+            }
         }
         if (entryCount == 0) continue;
-
-        emitStringSymbol(obj, roSec, roIdx,
-                         moduleSymbolName(entrySymbol, "__bronze_source_text_" + std::to_string(file)),
-                         module.sourceTexts[file], SymbolBinding::Local);
-
-        roSec.align_to(8);
+        active.push_back({file, entryCount});
+        const std::string textSym = moduleSymbolName(entrySymbol, "__bronze_source_text_" + std::to_string(file));
+        if (compressedSources && file < compressedSources->size() && !(*compressedSources)[file].empty()) {
+            const auto& blob = (*compressedSources)[file];
+            const size_t off = roSec.data.size();
+            roSec.emit_bytes(blob);
+            defineSymbol(obj, textSym, roIdx, off, blob.size(), SymbolBinding::Local);
+        } else {
+            emitStringSymbol(obj, roSec, roIdx, textSym, module.sourceTexts[file], SymbolBinding::Local);
+        }
+    }
+    if (active.empty()) return;
+    // Pass 2: align once and emit all 16-byte-stride source entry tables.
+    roSec.align_to(8);
+    for (const ActiveFile& af : active) {
         const size_t entriesOffset = roSec.data.size();
         for (size_t i = 0; i < module.functions.size(); ++i) {
             const auto& fn = module.functions[i];
-            if (!hasEntry(i)) continue;
+            if (fn.sourceFile != af.file || fn.sourceEnd <= fn.sourceBegin ||
+                uniqueNames[i] == "main" || fn.isCoroutineBody()) continue;
             emitPointer(roSec, "__wrapper_" + uniqueNames[i]);
             const uint64_t span = (static_cast<uint64_t>(fn.sourceBegin) << 32) |
                                   static_cast<uint64_t>(fn.sourceEnd - fn.sourceBegin);
             roSec.emit64(span);
         }
-        defineSymbol(obj, moduleSymbolName(entrySymbol, "__bronze_source_entries_" + std::to_string(file)),
-                     roIdx, entriesOffset, entryCount * 16, SymbolBinding::Local);
+        defineSymbol(obj, moduleSymbolName(entrySymbol, "__bronze_source_entries_" + std::to_string(af.file)),
+                     roIdx, entriesOffset, af.entryCount * 16, SymbolBinding::Local);
     }
 }
 
@@ -241,6 +254,10 @@ std::unordered_map<std::string, std::string> emitFunctionDescriptors(
     const std::vector<LineTable>& lineTables = module.lineTables;
     std::unordered_map<std::string, std::string> fnToDesc;
 
+    struct PendingDesc { size_t index; std::string nameSym; };
+    std::vector<PendingDesc> pending;
+    pending.reserve(module.functions.size());
+    // Pass 1: emit all function name strings contiguously (1-aligned).
     for (size_t i = 0; i < module.functions.size(); ++i) {
         const auto& fn = module.functions[i];
         if (fn.blocks.empty()) continue;
@@ -264,9 +281,15 @@ std::unordered_map<std::string, std::string> emitFunctionDescriptors(
             nameStr = logicalName;
         }
 
-        const std::string nameSymName = moduleSymbolName(entrySymbol, "__bronze_fn_name_" + uniqueNames[i]);
+        std::string nameSymName = moduleSymbolName(entrySymbol, "__bronze_fn_name_" + uniqueNames[i]);
         emitStringSymbol(obj, roSec, roIdx, nameSymName, nameStr);
-
+        pending.push_back({i, std::move(nameSymName)});
+    }
+    // Pass 2: align once and emit all 40-byte descriptors back-to-back.
+    roSec.align_to(8);
+    for (const PendingDesc& pd : pending) {
+        const size_t i = pd.index;
+        const auto& fn = module.functions[i];
         const std::string fileSymName = (fn.sourceFile < module.sourceFiles.size())
                                             ? moduleSymbolName(entrySymbol, "__bronze_file_str_" + std::to_string(fn.sourceFile))
                                             : moduleSymbolName(entrySymbol, "__bronze_file_str_empty");
@@ -279,9 +302,8 @@ std::unordered_map<std::string, std::string> emitFunctionDescriptors(
             col = lc.column;
         }
 
-        roSec.align_to(8);
         const size_t descOffset = roSec.data.size();
-        emitPointer(roSec, nameSymName);
+        emitPointer(roSec, pd.nameSym);
         emitPointer(roSec, fileSymName);
         roSec.emit32(line);
         roSec.emit32(col);
@@ -443,6 +465,7 @@ void emitPcTablesAndCodeRanges(
     } else {
         for (size_t i = 0; i < fnCount; ++i) encodePcFor(i);
     }
+    // Pass 1: emit all pc_table byte blobs contiguously (1-aligned).
     for (size_t idx = 0; idx < fnCount; ++idx) {
         if (!pcResults[idx].hasTable) continue;
         const auto& cfi = obj.functions[idx];
@@ -452,21 +475,24 @@ void emitPcTablesAndCodeRanges(
         std::string pcSym = moduleSymbolName(entrySymbol, "__bronze_pc_table_" + cfi.name);
         fnToPcTable[cfi.name] = pcSym;
         defineSymbol(obj, std::move(pcSym), roIdx, pcOff, encoded.size(), SymbolBinding::Local);
-        if (!pcResults[idx].frames.empty()) {
-            roSec.align_to(8);
-            const size_t inlOff = roSec.data.size();
-            for (const auto& f : pcResults[idx].frames) {
-                emitPointer(roSec, f.desc);
-                roSec.emit32(f.call.line);
-                roSec.emit32(f.call.column);
-                roSec.emit32(fileIndex(f.call.file_id));
-                roSec.emit32(f.parent);
-            }
-            std::string inlSym = moduleSymbolName(entrySymbol, "__bronze_inline_frames_" + cfi.name);
-            defineSymbol(obj, inlSym, roIdx, inlOff, pcResults[idx].frames.size() * sizeof(bronze_inline_frame),
-                         SymbolBinding::Local);
-            fnToInlineFrames[cfi.name] = {std::move(inlSym), static_cast<uint32_t>(pcResults[idx].frames.size())};
+    }
+    // Pass 2: align once and emit all 24-byte-stride inline frame tables.
+    roSec.align_to(8);
+    for (size_t idx = 0; idx < fnCount; ++idx) {
+        if (!pcResults[idx].hasTable || pcResults[idx].frames.empty()) continue;
+        const auto& cfi = obj.functions[idx];
+        const size_t inlOff = roSec.data.size();
+        for (const auto& f : pcResults[idx].frames) {
+            emitPointer(roSec, f.desc);
+            roSec.emit32(f.call.line);
+            roSec.emit32(f.call.column);
+            roSec.emit32(fileIndex(f.call.file_id));
+            roSec.emit32(f.parent);
         }
+        std::string inlSym = moduleSymbolName(entrySymbol, "__bronze_inline_frames_" + cfi.name);
+        defineSymbol(obj, inlSym, roIdx, inlOff, pcResults[idx].frames.size() * sizeof(bronze_inline_frame),
+                     SymbolBinding::Local);
+        fnToInlineFrames[cfi.name] = {std::move(inlSym), static_cast<uint32_t>(pcResults[idx].frames.size())};
     }
     timer.mark("pc tables");
 
@@ -921,7 +947,7 @@ void emitBronzeSections(ObjectFile& obj, const brass::Target& target, const Sect
     emitShapeCellKeys(obj, roSec, roIdx, entrySymbol, in.module);
     emitNumberSlotKeys(obj, roSec, roIdx, entrySymbol, in.module);
     if (in.emitSourceEntries) {
-        emitSourceTextsAndEntries(obj, roSec, roIdx, entrySymbol, in.module, in.uniqueNames);
+        emitSourceTextsAndEntries(obj, roSec, roIdx, entrySymbol, in.module, in.uniqueNames, in.compressedSources);
     }
     emitFileStrings(obj, roSec, roIdx, entrySymbol, in.module.sourceFiles);
     const DeoptSites deopt = collectDeoptSites(in.module, in.uniqueNames);
