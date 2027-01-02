@@ -585,15 +585,31 @@ std::unique_ptr<Module> IlLowering::lower_module(const BronzeModuleAST& ast) {
             if (resolved_names[i].empty()) continue;
             if (ast.functions[i].blocks.empty() && !ast.functions[i].body_deferred) continue;
             if (options_.companion && !options_.is_interpreted(i)) continue;
+            const std::string& fn_name = resolved_names[i];
+            Function* fn = mod->get_function(fn_name);
+            if (!fn) return nullptr;
+            bool ok = true;
             if (!options_.companion && options_.is_interpreted(i)) {
-                if (!build_interpreted_stub(i, *mod) || !lower_wrapper(i, *mod)) return nullptr;
-                continue;
+                brass::FunctionWorkScope scope(*fn);
+                ok = build_interpreted_stub(i, *mod);
+            } else {
+                brass::FunctionWorkScope scope(*fn);
+                ok = lower_body(i, *mod, fn);
             }
-            if (!lower_body(i, *mod) || (!options_.companion && !lower_wrapper(i, *mod))) return nullptr;
+            if (ok && !options_.companion) {
+                if (Function* wfn = mod->get_function("__wrapper_" + fn_name)) {
+                    brass::FunctionWorkScope wscope(*wfn);
+                    ok = lower_wrapper(i, *mod);
+                }
+            }
+            if (!ok) return nullptr;
         }
     }
 
     ltimer.mark("lower fns");
+    if (consumable_ast_ == &ast && lazy_bodies_.empty()) {
+        std::vector<BronzeFunction>().swap(consumable_ast_->functions);
+    }
     const bool local_data = !options_.in_process && !options_.companion;
     declare_data_symbols(*mod, options_.build_threads, local_data);
     // A lazy body is not there for the scan to see, and declaring its data

@@ -181,7 +181,24 @@ struct LazyLowering {
 
 TranslationResult translate_bronze_ast_lazy(BronzeModuleAST&& ast, TranslatorOptions options,
                                             DiagnosticReporter* diag) {
-    if (!options.lazy_bodies) return translate_bronze_ast(ast, options, diag);
+    if (!options.lazy_bodies) {
+        TranslationResult result;
+        DiagnosticReporter default_diag;
+        DiagnosticReporter* active_diag = diag ? diag : &default_diag;
+        IlLowering lowering(std::move(options), active_diag);
+        lowering.set_consumable_ast(&ast);
+        auto mod = lowering.lower_module(ast);
+        if (!mod) {
+            result.success = false;
+            result.error_message = active_diag->has_errors()
+                                       ? active_diag->format_all()
+                                       : "Failed to lower Bronze IL AST to MIR";
+            return result;
+        }
+        result.success = true;
+        result.module = std::move(mod);
+        return result;
+    }
     TranslationResult result;
     auto state = std::make_shared<LazyLowering>();
     state->ast = std::move(ast);

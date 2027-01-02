@@ -836,7 +836,7 @@ std::optional<brass::object::ObjectFile> BrassBackend::buildObjectFile(
         dopts.dump_lir_final = inspect_.dumpLir;
         compiler.set_dump_options(std::move(dopts));
     }
-    brass::object::ObjectFile obj = compiler.compile(*mirMod);
+    brass::object::ObjectFile obj = compiler.compile_consuming(*mirMod);
     if (compiler.was_cancelled() || (cancelFlag_ && cancelFlag_->load(std::memory_order_acquire))) {
         brass::leave_behind(std::move(mirMod));
         if (coldPlan.valid()) (void)coldPlan.get();
