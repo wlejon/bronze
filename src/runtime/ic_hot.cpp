@@ -23,12 +23,14 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "abi/bronze_abi.h"
 #include "runtime/ic_harvest.h"
 #include "runtime/ic_hot.h"
 #include "runtime/object.h"
+#include "support/deflate.h"
 
 namespace bronze {
 
@@ -242,6 +244,71 @@ void rtIcHotFoldLiveRanges() {
     for (const HotRange& r : t_ranges) foldRange(r);
 }
 
+bool rtDecodeMethodIcSites(const uint64_t* siteIndexes, uint64_t count,
+                           std::vector<uint64_t>& out) {
+    out.clear();
+    if (!siteIndexes || count == 0) return false;
+    if (siteIndexes[0] != kPackedMethodIcSitesMagic) {
+        out.assign(siteIndexes, siteIndexes + count);
+        return true;
+    }
+    const auto* blob = reinterpret_cast<const uint8_t*>(siteIndexes);
+    auto readU32Le = [](const uint8_t* p) noexcept -> uint32_t {
+        return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+               (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+    };
+    auto readVar = [](const uint8_t* data, size_t& pos, size_t end, uint64_t& vOut) noexcept -> bool {
+        uint64_t v = 0;
+        for (int shift = 0;; shift += 7) {
+            if (pos >= end) return false;
+            const uint8_t b = data[pos++];
+            if (shift == 63 && (b & 0xFEu) != 0) return false;
+            v |= static_cast<uint64_t>(b & 0x7Fu) << shift;
+            if ((b & 0x80u) == 0) {
+                vOut = v;
+                return true;
+            }
+        }
+    };
+    const uint32_t rawLen = readU32Le(blob + 8);
+    const uint32_t compLen = readU32Le(blob + 12);
+    if (rawLen == 0 || rawLen > support::deflate::kMaxInflateSourceBytes ||
+        count > static_cast<uint64_t>(rawLen) || (compLen != 0 && compLen >= rawLen)) {
+        return false;
+    }
+    std::string rawBuf;
+    const uint8_t* rawPtr = blob + 16;
+    if (compLen > 0) {
+        if (!support::deflate::inflateRawExact(rawPtr, compLen, rawLen, rawBuf)) return false;
+        rawPtr = reinterpret_cast<const uint8_t*>(rawBuf.data());
+    }
+    out.reserve(static_cast<size_t>(count));
+    size_t pos = 0;
+    uint64_t prev = 0;
+    for (uint64_t i = 0; i < count; ++i) {
+        uint64_t delta = 0;
+        if (!readVar(rawPtr, pos, rawLen, delta)) {
+            out.clear();
+            return false;
+        }
+        if (i == 0) {
+            prev = delta;
+        } else {
+            if (delta > UINT64_MAX - prev) {
+                out.clear();
+                return false;
+            }
+            prev += delta;
+        }
+        out.push_back(prev);
+    }
+    if (pos != rawLen) {
+        out.clear();
+        return false;
+    }
+    return true;
+}
+
 }  // namespace runtime
 
 }  // namespace bronze
@@ -270,8 +337,9 @@ extern "C" void bronze_register_method_ic_rows(uint64_t* icTable, uint64_t* rows
                                                uint64_t count) {
     using namespace bronze;
     if (!icTable || !rows || !siteIndexes || count == 0) return;
-    MethodRange r{reinterpret_cast<uintptr_t>(icTable), 0, rows,
-                  std::vector<uint64_t>(siteIndexes, siteIndexes + count), {}};
+    std::vector<uint64_t> decoded;
+    if (!runtime::rtDecodeMethodIcSites(siteIndexes, count, decoded) || decoded.empty()) return;
+    MethodRange r{reinterpret_cast<uintptr_t>(icTable), 0, rows, std::move(decoded), {}};
     // The list is the lowering's sorted one (il.h methodIcSites); sorted here
     // all the same, since a row's index is its site's rank.
     std::sort(r.sites.begin(), r.sites.end());

@@ -5,6 +5,7 @@
 #include "abi/bronze_abi.h"
 #include "codegen-brass/deopt_sites.h"
 #include "codegen-brass/size_report.h"
+#include "runtime/ic_hot.h"
 #include "runtime/pc_table.h"
 #include "codegen-brass/elem_cells.h"
 #include "codegen-brass/il2mir/il_abi.h"
@@ -156,8 +157,44 @@ void emitMethodIcSites(ObjectFile& obj, Section& roSec, int32_t roIdx,
                        const std::string& entrySymbol, const std::vector<uint32_t>& methodIcSites) {
     if (methodIcSites.empty()) return;
 
+    std::vector<uint32_t> sorted = methodIcSites;
+    std::sort(sorted.begin(), sorted.end());
+    std::vector<uint8_t> raw;
+    raw.reserve(sorted.size() * 2);
+    uint32_t prev = 0;
+    for (size_t i = 0; i < sorted.size(); ++i) {
+        const uint32_t s = sorted[i];
+        pctable::putVar(raw, i == 0 ? static_cast<uint64_t>(s) : static_cast<uint64_t>(s - prev));
+        prev = s;
+    }
+
+    const size_t rawArrayBytes = methodIcSites.size() * sizeof(uint64_t);
     roSec.align_to(8);
     const size_t sitesOffset = roSec.data.size();
+    if (raw.size() <= support::deflate::kMaxInflateSourceBytes &&
+        raw.size() <= UINT32_MAX) {
+        std::vector<uint8_t> payload;
+        uint32_t compLen = 0;
+        if (raw.size() >= 64) {
+            std::vector<uint8_t> comp = support::deflate::deflateRaw(raw.data(), raw.size());
+            if (!comp.empty() && comp.size() < raw.size() && comp.size() <= UINT32_MAX) {
+                compLen = static_cast<uint32_t>(comp.size());
+                payload = std::move(comp);
+            }
+        }
+        if (compLen == 0) payload = std::move(raw);
+        const uint32_t rawLen = compLen == 0 ? static_cast<uint32_t>(payload.size())
+                                             : static_cast<uint32_t>(raw.size());
+        if (16u + payload.size() < rawArrayBytes) {
+            roSec.emit64(runtime::kPackedMethodIcSitesMagic);
+            roSec.emit32(rawLen);
+            roSec.emit32(compLen);
+            roSec.emit_bytes(payload);
+            defineSymbol(obj, moduleSymbolName(entrySymbol, "__bronze_method_ic_sites"), roIdx, sitesOffset,
+                         roSec.data.size() - sitesOffset, SymbolBinding::Local);
+            return;
+        }
+    }
     for (uint32_t site : methodIcSites) {
         roSec.emit64(static_cast<uint64_t>(site));
     }

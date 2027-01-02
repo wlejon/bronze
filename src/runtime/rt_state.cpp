@@ -609,10 +609,12 @@ void bronze_register_fn_slots(uint64_t* cells, uint64_t count) {
 void bronze_register_method_ic_cells(uint64_t* icTable, const uint64_t* siteIndexes,
                                      uint64_t count) {
     if (!icTable || !siteIndexes || count == 0) return;
+    std::vector<uint64_t> decoded;
+    if (!rtDecodeMethodIcSites(siteIndexes, count, decoded)) return;
     ThreadModuleState& s = threadModules();
     constexpr uint64_t kSiteWords = BRONZE_ABI_IC_SITE_SIZE / sizeof(uint64_t);
-    for (uint64_t k = 0; k < count; ++k) {
-        uint64_t* site = icTable + siteIndexes[k] * kSiteWords;
+    for (uint64_t idx : decoded) {
+        uint64_t* site = icTable + idx * kSiteWords;
         // Remembered: only the latches in rt_method_call.cpp store an env
         // word, and each notes the words it wrote (rtNoteMethodIcEnvWords).
         for (uint64_t word : {uint64_t{BRONZE_ABI_METHOD_IC_ENV_WORD},

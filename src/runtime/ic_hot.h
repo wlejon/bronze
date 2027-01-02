@@ -7,8 +7,18 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace bronze::runtime {
+
+// Packed `__bronze_method_ic_sites` header magic (bit 63 set + "MIC1" LE),
+// impossible for any legacy raw site index (< 2^32).
+inline constexpr uint64_t kPackedMethodIcSitesMagic = 0x800000003143494DULL;
+
+// Decodes either a legacy raw uint64_t[count] table or a MIC1 delta-ULEB
+// (+ optional raw deflate) blob into `out`.
+bool rtDecodeMethodIcSites(const uint64_t* siteIndexes, uint64_t count,
+                           std::vector<uint64_t>& out);
 
 // Forget every registered range overlapping [begin, begin + size): an
 // instance's run is going away (rtDropModuleCellsWithin).
